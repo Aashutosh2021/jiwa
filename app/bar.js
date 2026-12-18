@@ -298,7 +298,47 @@ function releaseDisplay() {
   frameCanvas.width = 0;
   opening = null;
 }
+// Play adjacent PCM chunks on one clock. The browser resamples output to
+// the context rate. Only the microphone source is wired into the worklet.
+const replySources = new Set();
+let nextReply = 0;
+function stopReplyAudio() {
+  for (const source of replySources) {
+    source.stop();
+    source.disconnect();
+  }
+  replySources.clear();
+  nextReply = 0;
+}
+function playReply(bytes) {
+  if (
+    !voice ||
+    !context ||
+    mode === "waiting" ||
+    !bytes?.byteLength ||
+    bytes.byteLength % 2 ||
+    nextReply > context.currentTime + 20
+  )
+    return;
+  const pcm = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const buffer = context.createBuffer(1, bytes.byteLength / 2, 24000);
+  const samples = buffer.getChannelData(0);
+  for (let i = 0; i < samples.length; i++)
+    samples[i] = pcm.getInt16(i * 2, true) / 32768;
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.connect(context.destination);
+  source.onended = () => {
+    replySources.delete(source);
+    source.disconnect();
+  };
+  replySources.add(source);
+  const start = Math.max(context.currentTime + 0.025, nextReply);
+  source.start(start);
+  nextReply = start + buffer.duration;
+}
 function reset() {
+  stopReplyAudio();
   release();
   clearTimeout(audioTimer);
   context?.close();
@@ -314,7 +354,7 @@ async function startVoice(automatic) {
   const session = await sky.invoke("voice", automatic);
   if (v !== version || !session) return;
   voice = true;
-  show("listening");
+  show("working", tr("Starting voice…"));
   const mic = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
   });
@@ -354,7 +394,7 @@ async function startVoice(automatic) {
     lastBlock = performance.now();
     if (!audioReady) {
       audioReady = true;
-      refresh();
+      show("listening");
     }
     wave.set(loudness(data));
     sky.send("audio", data);
@@ -526,7 +566,20 @@ sky.on("ui", async (name, data) => {
     case "listen":
       if (!voice) beginVoice();
       break;
+    case "voiceAudio":
+      playReply(data);
+      break;
+    case "silence":
+      stopReplyAudio();
+      break;
+    case "heard":
+      if (voice && (mode === "working" || mode === "listening")) {
+        said = data;
+        refresh();
+      }
+      break;
     case "review":
+      if (data) stopReplyAudio();
       // The question has its own window, right on top of the bar.
       if (data) show("waiting", tr("Waiting for you"));
       else if (mode === "waiting") show(voice ? "listening" : "working");
@@ -584,6 +637,7 @@ sky.on("ui", async (name, data) => {
       release();
       break;
     case "cancel":
+      stopReplyAudio();
       if (recorder?.state === "recording") recorder.stop();
       break;
     case "media":

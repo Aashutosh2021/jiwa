@@ -33,9 +33,8 @@ function windows() {
   const image = kernel.func(
     "int QueryFullProcessImageNameW(void *, uint32_t, void *, _Inout_ uint32_t *)",
   );
-  return () => {
+  return (window = active()) => {
     const pid = [0];
-    const window = active();
     if (!window || !owner(window, pid) || !pid[0]) return null;
     const process = open(0x1000, 0, pid[0]);
     if (!process) return null;
@@ -67,4 +66,4 @@ function frontApp(platform = process.platform) {
     return null;
   }
 }
-module.exports = { frontApp };
+module.exports = { frontApp, windows };

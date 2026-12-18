@@ -1,6 +1,7 @@
 // Bind once. No shell or helper process on the input path.
 const ffi = require("koffi");
 const {
+  filterIdleKeyState,
   windowsTyping,
   waitForApprovalRelease,
   waitForEnterRelease,
@@ -115,7 +116,14 @@ function windows() {
   const send = lib.func("uint32_t SendInput(uint32_t, const void *, int)");
   const active = lib.func("void *GetForegroundWindow()");
   const focus = lib.func("int SetForegroundWindow(void *)");
-  const held = lib.func("int16_t GetAsyncKeyState(int)");
+  const lastInput = lib.func("int GetLastInputInfo(void *)");
+  const tick = ffi.load("kernel32.dll").func("uint32_t GetTickCount()");
+  const info = Buffer.alloc(8);
+  info.writeUInt32LE(info.length);
+  const held = filterIdleKeyState(
+    lib.func("int16_t GetAsyncKeyState(int)"),
+    () => (lastInput(info) ? (tick() - info.readUInt32LE(4)) >>> 0 : 0),
+  );
   // Page Up through the arrows and Delete share scan codes with the keypad.
   // Without the extended flag, Num Lock makes Windows release Shift around them.
   const extended = new Set([33, 34, 35, 36, 37, 38, 39, 40, 46]);

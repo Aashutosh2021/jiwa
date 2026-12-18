@@ -5,7 +5,7 @@ const prefix = new RegExp(
   "^(?:(?:hey|hi|hello|okay|ok) )?(?:" + names.join("|") + ")[ ,]+",
   "i",
 );
-function translateCommand(s) {
+function translateCommand(s, platform = process.platform) {
   const command = s.trimStart().replace(prefix, "");
   if (/^type /i.test(command)) return command;
   const raw = command.trimEnd();
@@ -19,15 +19,38 @@ function translateCommand(s) {
     "नीचे करो": "scroll down",
     "ऊपर करो": "scroll up",
     "naya tab": "new tab",
+    "left click": "click",
+    "left click karo": "click",
+    "click karo": "click",
+    "right click karo": "right click",
+    "double click karo": "double click",
+    "neeche scroll karo": "scroll down",
+    "niche scroll karo": "scroll down",
+    "scroll down karo": "scroll down",
+    "upar scroll karo": "scroll up",
+    "scroll up karo": "scroll up",
+    "नीचे स्क्रॉल करो": "scroll down",
+    "ऊपर स्क्रॉल करो": "scroll up",
+    "राइट क्लिक करो": "right click",
+    "लेफ्ट क्लिक करो": "click",
   };
-  const clean = raw.toLowerCase().replace(/[.!?]+$/, "");
+  const clean = raw.toLowerCase().replace(/[.!?।]+$/u, "");
   if (Object.hasOwn(exact, clean)) return exact[clean];
+  // Win+D shows the desktop. Windows only: on a Mac, Cmd+D duplicates files.
+  if (
+    platform === "win32" &&
+    /^(?:(?:windows|window|win)(?: ?\+ ?| )d(?: key| button)? (?:dabao|daba do|daba de|dabado|press karo|press kar do|press kar de)|(?:desktop|डेस्कटॉप) (?:dikhao|dikha do|dikhado|pe jao|par jao|दिखाओ)|(?:sab|sabhi|saari|sari|saare|sare) (?:windows? )?minimi[sz]e (?:karo|kar do|kar de)|show (?:the )?desktop|go to (?:the )?desktop|minimi[sz]e (?:all|everything)(?: windows)?)$/u.test(
+      clean,
+    )
+  )
+    return "press meta+d";
   return raw
     .replace(
-      /^(?:ab |phir )?(notepad|chrome|calculator|settings|कैलकुलेटर) (?:ko )?(kholo|khol do|open karo|open kar do|खोलो|खोल दो)[.!?]?$/i,
+      /^(?:ab |phir |अब |फिर )?(notepad|(?:google )?chrome|calculator|settings|कैलकुलेटर|(?:गूगल )?क्रोम) (?:ko |को )?(kholo|khol lo|khol do|open karo|open kar do|खोलो|खोल लो|खोल दो)[.!?।]?$/i,
       "open $1",
     )
     .replace(/^open कैलकुलेटर$/, "open calculator")
+    .replace(/^open (?:(?:गूगल )?क्रोम|google chrome)$/i, "open chrome")
     .replace(/^(likho|लिखो|type karo) +/i, "type ")
     .replace(/^(\d+) pe click karo$/i, "click $1");
 }
@@ -37,6 +60,7 @@ function search(s, previous) {
     .replace(prefix, "")
     .replace(/^you tube\b/i, "youtube");
   text = text.replace(/^(?:usmein|usme|ab) (youtube|google) /i, "$1 ");
+  if (/^google chrome\b/i.test(text)) return;
   if (/^search (youtube|google)$/i.test(text)) return "query";
   const home =
     /^(?:open |launch )?(youtube|google)(?: (?:ko )?(?:kholo|khol do|open karo|open kar do|खोलो))?[.!?]?$/i.exec(

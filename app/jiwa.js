@@ -118,14 +118,14 @@ function start(adapter) {
           return;
         }
         if (!line.startsWith("HEARD ")) return;
-        const cmd = session.hear(line.slice(6));
+        const cmd = session.hear(line.slice(6), Date.now(), cloud);
         if (!cmd) return;
         if (cmd === "stop") {
           chime("off");
           halt();
           return;
         }
-        if (cloud && cmd !== "wake") return;
+        const startLive = cloud && cmd === "wake";
         clearTimeout(idle);
         if (cmd === "sleep") {
           chime("off");
@@ -134,7 +134,7 @@ function start(adapter) {
           return;
         }
         chime("on");
-        wakeState = "awake";
+        wakeState = cloud ? "armed" : "awake";
         idle = setTimeout(standby, 30000);
         if (cmd === "help") {
           notify(
@@ -153,7 +153,7 @@ function start(adapter) {
         }
         const token = ++generation;
         pending = true;
-        if (cloud) {
+        if (startLive) {
           disableWake();
           notify(
             "wake",
@@ -179,11 +179,14 @@ function start(adapter) {
             token !== generation ||
             w.isDestroyed() ||
             adapter.state().active ||
-            (!cloud && listener !== child) ||
-            (cloud && !adapter.state().direct)
+            (!startLive && listener !== child) ||
+            (startLive && !adapter.state().direct)
           )
             return;
-          await adapter.dispatch(cloud ? "voice" : "send", cloud ? "" : cmd);
+          await adapter.dispatch(
+            startLive ? "voice" : "send",
+            startLive ? "" : cmd,
+          );
         } catch {
           notify("error", "Command interrupted");
         } finally {
@@ -302,6 +305,8 @@ function start(adapter) {
       !w.isFocused() &&
       [
         "voice",
+        "heard",
+        "missed",
         "wake",
         "step",
         "busy",
@@ -362,6 +367,7 @@ function start(adapter) {
         stdio: ["ignore", "pipe", "ignore"],
       },
     ));
+    adapter.dictating?.();
     notify("dictating", "Starting Windows speech • English US");
     const resumeToken = generation;
     async function end(text) {
@@ -377,7 +383,7 @@ function start(adapter) {
           !adapter.state().active &&
           resumeToken === generation
         )
-          enableWake(false);
+          enableWake(wakeMode === "live");
         return;
       }
       if (text)
@@ -472,6 +478,7 @@ function start(adapter) {
     }
     const id = generation;
     openingPage = true;
+    adapter.webCommand?.();
     try {
       await new Promise((resolve, reject) => {
         const child = spawn(chrome(), ["--new-tab", dest], {
@@ -506,6 +513,23 @@ function start(adapter) {
     )
       return;
     if (op === "state") return state();
+    if (["chooseFile", "showFile", "forgetFile", "routine"].includes(op)) {
+      if (!w.isFocused() || adapter.state().active || occupied())
+        return "Stop the current task first.";
+      await adapter.taskSetting(op, data, w);
+      return state();
+    }
+    if (op === "analytics" && typeof data === "boolean" && w.isFocused()) {
+      await adapter.setAnalytics(data);
+      return state();
+    }
+    if (op === "scan" || op === "install" || op === "daily") {
+      if (op === "daily" && typeof data === "boolean") adapter.daily(data);
+      if (op === "scan") await adapter.scan();
+      if (op === "install" && typeof data === "string")
+        await adapter.install(data);
+      return state();
+    }
     if (op === "theme" && themes.includes(data)) {
       nativeTheme.themeSource = data;
       fs.writeFileSync(themePath, data);
@@ -518,6 +542,10 @@ function start(adapter) {
         chimed = 0;
         chime("on");
       }
+      return state();
+    }
+    if (op === "liveReplies" && typeof data === "boolean" && w.isFocused()) {
+      adapter.liveReplies(data);
       return state();
     }
     if (op === "speak") {
@@ -615,10 +643,20 @@ function start(adapter) {
     app.quit();
   });
   w.once("ready-to-show", () => {
-    show();
+    if (!adapter.hidden) show();
     notify("ready", "Windows controller ready");
   });
   w.loadFile(path.join(__dirname, "jiwa.html"));
-  return { notify, show, speakReply, web, window: w };
+  const occupied = () =>
+    !!(openingPage || lab || dictation || pending || speaker);
+  return {
+    notify,
+    show,
+    speakReply,
+    web,
+    window: w,
+    occupied,
+    acknowledge: () => chime("complete"),
+  };
 }
 module.exports = { start, translateCommand, search, chrome };

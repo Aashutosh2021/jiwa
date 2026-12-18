@@ -6,6 +6,8 @@ const { matchLabel, readWords } = require("./pointing");
 const { isLoud } = require("./speech");
 const { google, router } = require("./gemini-wire");
 const { liveModels } = require("./providers");
+const { operations: windowOps } = require("./window-control");
+const { missedClick } = require("./controls/guard");
 
 const jpeg = "data:image/jpeg;base64,";
 const frameInterval = 1000;
@@ -275,6 +277,23 @@ class Gemini {
     if (this.ws.bufferedAmount > 1024 * 1024)
       return this.fail("Gemini Live upload stalled. Check your connection.");
     this.send(this.wire.audio(data.toString("base64")));
+    // Some utterances get no server event at all. Use the 20 ms microphone
+    // blocks only for feedback, never to authorize a desktop action.
+    if (!this.turn && this.missed) {
+      if (isLoud(data)) {
+        this.inputRun = (this.inputRun || 0) + 1;
+        if (this.inputRun >= 8 || this.quietBlocks != null)
+          this.quietBlocks = 0;
+      } else {
+        this.inputRun = 0;
+        if (this.quietBlocks != null && ++this.quietBlocks >= 300) {
+          this.quietBlocks = null;
+          this.speaking = false;
+          this.missed();
+          this.renewIfIdle();
+        }
+      }
+    }
     // OpenRouter can deliver speech_stopped without a speech_started event.
     // Cancel a running batch locally while the provider detects the new turn.
     if (!this.direct && this.turn) {
@@ -283,6 +302,8 @@ class Gemini {
     }
   }
   begin() {
+    this.inputRun = 0;
+    this.quietBlocks = null;
     this.turn?.controller.abort();
     const turn = (this.turn = {
       rounds: 0,
@@ -345,7 +366,14 @@ class Gemini {
       .trim();
     const step = local(text, this.language);
     turn.builtin =
-      step?.action === "scroll" || /^press space$/i.test(text) ? step : null;
+      step?.action === "scroll" ||
+      ["save_screenshot", "select_file", "attach_file"].includes(
+        step?.action,
+      ) ||
+      /^press space$/i.test(text) ||
+      windowOps.includes(step?.action)
+        ? step
+        : null;
     turn.target = /^(?:point (?:at|to)|highlight) (?:the )?(.{1,120})$/i.exec(
       text,
     )?.[1];
@@ -384,7 +412,9 @@ class Gemini {
       e.cancelled?.some((id) => this.turn?.pending?.has(id))
     ) {
       this.barge();
-      return;
+      // A new utterance may arrive alongside cancellation of the previous one.
+      if (!e.transcript?.trim()) return;
+      e = { spoken: true, transcript: e.transcript };
     }
     if (e.spoken && this.streaming) {
       this.speaking = false;
@@ -399,6 +429,17 @@ class Gemini {
         ? (turn.heard || "") + e.transcript
         : e.transcript;
       this.expect(turn, turn.heard);
+      this.heard?.(turn.heard);
+      this.deadline(turn);
+    }
+    if (turn.toolTurn && !turn.pending && (e.delta || e.audio?.length))
+      turn.toolTurn = false;
+    if (this.streaming && e.audio?.length) {
+      for (const chunk of e.audio) {
+        if (isLoud(chunk)) turn.audible = true;
+        this.playAudio?.(chunk);
+      }
+      this.deadline(turn);
     }
     if (e.delta) {
       turn.reply += e.delta;
@@ -422,7 +463,14 @@ class Gemini {
       turn.controller.abort();
       this.turn = null;
       clearTimeout(this.timer);
-      this.done(turn.reply.trim() || "Done");
+      const reply = turn.reply.trim();
+      if (this.streaming && !turn.rounds && !reply && !turn.audible) {
+        if (this.missed) this.missed();
+        else this.done("Didn’t catch that. Try again?");
+      } else
+        this.done(
+          reply || (turn.audible && !turn.rounds ? "Voice reply" : "Done"),
+        );
       this.renewIfIdle();
     }
   }
@@ -474,14 +522,39 @@ class Gemini {
       )
         throw Error("Invalid Gemini Live tool call.");
       ids.add(c.id);
+      // An exact spoken close request identifies the app. Never pass a
+      // generic Alt+F4 keystroke to whichever app happens to be focused.
+      const steps = c.args?.steps;
+      if (
+        turn.builtin?.action === "close_window" &&
+        Array.isArray(steps) &&
+        steps.length === 1 &&
+        steps[0]?.action === "press" &&
+        typeof steps[0].text === "string" &&
+        /^alt\s*\+\s*f4$/i.test(steps[0].text)
+      )
+        return validate([turn.builtin]);
       return validate(c.args?.steps);
     });
+    if (!this.screen.previous && this.streaming && this.screen.reading) {
+      await this.screen.reading;
+      if (this.turn !== turn || turn.pending) return;
+    }
     if (!this.screen.previous)
       throw Error("Waiting for a screen image. Retry your request.");
     if (single) {
       const first = batches[0][0];
       if (turn.builtin) {
-        if (first.action !== turn.builtin.action)
+        // Use the named window instead of sending a shortcut to the wrong app.
+        const windowOp = windowOps.includes(turn.builtin.action);
+        if (
+          first.action !== turn.builtin.action &&
+          !(
+            turn.builtin.action === "save_screenshot" &&
+            first.action === "copy_region"
+          ) &&
+          !(windowOp && ["click", "press", "move"].includes(first.action))
+        )
           throw Error("Action did not match the spoken command.");
         batches[0] = validate([turn.builtin]);
       } else if (!["label", "box"].includes(first.action)) {
@@ -514,7 +587,19 @@ class Gemini {
         if (this.turn !== turn) return;
         turn.observed = true;
       }
+      let needsScreen = false;
       for (const [i, steps] of batches.entries()) {
+        if (needsScreen && !single) {
+          results.push({
+            id: calls[i].id,
+            name: "desktop",
+            response: {
+              output:
+                "Skipped. Inspect the current screen before continuing this task.",
+            },
+          });
+          continue;
+        }
         const skip = repeat || (i > 0 && single);
         let input = steps;
         if (!skip && turn.target && turn.reading) {
@@ -528,6 +613,30 @@ class Gemini {
         const output = skip
           ? "This action already ran. The duplicate was skipped. Stop and wait for a new request."
           : await this.act(input);
+        const missed =
+          typeof output === "string" && output.includes(missedClick);
+        // A moved button can have the same label on the refreshed screen.
+        // Only a single unsent click can be reissued, never a partial batch.
+        if (
+          missed &&
+          batches.length === 1 &&
+          input.length === 1 &&
+          input[0].action.includes("click") &&
+          !turn.retriedMiss
+        ) {
+          turn.previous = null;
+          turn.retriedMiss = true;
+        }
+        needsScreen =
+          missed ||
+          input.some(
+            (s) =>
+              ["gmail_compose", "select_file", "attach_file"].includes(
+                s.action,
+              ) ||
+              (s.action === "save_screenshot" && s.text === "choose") ||
+              s.effect === "send",
+          );
         if (this.turn !== turn) return;
         results.push({
           id: calls[i].id,
@@ -543,7 +652,23 @@ class Gemini {
         this.turn = null;
         turn.controller.abort();
         clearTimeout(this.timer);
-        this.done(turn.target ? "Marked · " + turn.target : "Done");
+        const output = results[0].response.output;
+        if (/^(That request|The \w+ step) did not work:/.test(output)) {
+          this.done(output.split(" Look at the new screenshot")[0]);
+          this.renewIfIdle();
+          return;
+        }
+        if (this.streaming && !turn.audible) this.acknowledge?.();
+        this.done(
+          turn.target
+            ? "Marked · " + turn.target
+            : windowOps.includes(turn.builtin?.action) ||
+                ["save_screenshot", "select_file", "attach_file"].includes(
+                  turn.builtin?.action,
+                )
+              ? results[0].response.output
+              : "Done",
+        );
         this.renewIfIdle();
         return;
       }
@@ -562,6 +687,7 @@ class Gemini {
     }
   }
   barge() {
+    this.stopAudio?.();
     if (!this.turn) return;
     this.turn.controller.abort();
     this.turn = null;
@@ -570,6 +696,7 @@ class Gemini {
     this.done("Listening…");
   }
   interrupt() {
+    this.stopAudio?.();
     this.turn?.controller.abort();
     this.cancel();
     if (this.turn || this.speaking) {
@@ -581,6 +708,8 @@ class Gemini {
     }
   }
   disconnect({ keepDeadline = false } = {}) {
+    this.inputRun = 0;
+    this.quietBlocks = null;
     clearTimeout(this.timeout);
     if (!keepDeadline) clearTimeout(this.timer);
     this.screen?.close();
@@ -594,6 +723,7 @@ class Gemini {
     this.finishConnect = null;
   }
   close() {
+    this.stopAudio?.();
     this.turn?.controller.abort();
     this.closed = true;
     this.turn = null;

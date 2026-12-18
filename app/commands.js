@@ -1,6 +1,8 @@
 const { quickCommand } = require("./languages");
 const { shortcut } = require("./shortcuts");
 const { windowsApps } = require("./windows-apps");
+const windows = require("./window-control");
+const { fileActions, validateFile } = require("./task-files");
 const folders = ["desktop", "downloads", "documents", "pictures", "videos"];
 const programs = {
   calendar: ["Calendar", "outlookcal:"],
@@ -143,7 +145,7 @@ const chineseCommands = (language = "auto") =>
 const arrows = { 左: "left", 右: "right", 上: "up", 下: "down" };
 
 function local(input, language, platform = process.platform) {
-  input = require("./jiwa-commands").translateCommand(input);
+  input = require("./jiwa-commands").translateCommand(input, platform);
   const typed = /^type ([\s\S]+)$/i.exec(input.trimStart());
   if (typed && typed[1].trim()) return { action: "type", text: typed[1] };
   const label = /^label ([\s\S]+)$/i.exec(input.trim());
@@ -159,6 +161,39 @@ function local(input, language, platform = process.platform) {
     if (arrow) return { action: "press", text: arrows[arrow[1]] };
   }
   const text = spoken(input);
+  if (
+    /^(?:save (?:a |the )?screenshot here|screenshot (?:yahan|yaha|idhar) (?:pe |par )?save (?:karo|kar do|kar de))$/.test(
+      text,
+    )
+  )
+    return { action: "save_screenshot", text: "choose" };
+  const folder =
+    /^(?:save (?:a |the )?screenshot (?:to|in|on) (?:my )?|screenshot (?:leke |le kar |lekar )?)(desktop|downloads|pictures|documents)(?: (?:mein|me|pe|par) save (?:kar do|karo|kar de))?$/.exec(
+      text,
+    );
+  if (folder) return { action: "save_screenshot", text: folder[1] };
+  if (
+    /^(?:choose a file|select (?:a |this )?file|(?:is |ye |yeh )?file (?:ko )?(?:yahan |yaha )?(?:select|choose) (?:karo|kar lo|kar le|kar do))$/.test(
+      text,
+    )
+  )
+    return { action: "select_file" };
+  if (
+    /^(?:attach (?:the |this )?(?:file|screenshot)|(?:file|screenshot) attach (?:karo|kar do))$/.test(
+      text,
+    )
+  )
+    return { action: "attach_file" };
+  if (platform !== "linux") {
+    const windowStep = windows.windowCommand(text);
+    if (windowStep) return windowStep;
+  }
+  if (
+    /^(?:save (?:a |the )?screenshot|take (?:a )?screenshot and save it|screenshot (?:le(?: lo)?(?: aur)? )?save (?:karo|kar do|kar de)|screenshot (?:lo|le lo|le)|स्क्रीनशॉट (?:ले लो|लो|सेव करो))$/u.test(
+      text,
+    )
+  )
+    return { action: "save_screenshot" };
   // "Open up Safari", "open the calculator app" and "open my pictures folder".
   const open =
     /^open (?:up )?(?:(?:my|the) )?([a-z ]+?)(?: (app|folder))?$/.exec(text);
@@ -226,6 +261,8 @@ class LocalCommands {
   }
 }
 const actions = [
+  ...windows.operations,
+  ...fileActions,
   "open",
   "move",
   "click",
@@ -268,7 +305,9 @@ const tool = {
             text: {
               type: "string",
               description:
-                "Literal typing, label, shortcut or app name: " +
+                "For window commands use a named app (" +
+                Object.keys(windows.apps).join(", ") +
+                "). For save_screenshot omit text or use desktop, documents, downloads, pictures or choose. For select_file give a basename or omit it for a picker. For gmail_compose provide one email address. Omit text for attach_file. Otherwise literal typing, label, shortcut or app name: " +
                 appNames.join(", "),
             },
             target: {
@@ -288,7 +327,7 @@ const tool = {
               type: "string",
               enum: effects,
               description:
-                "What this step itself causes. pay: buys, books or orders. delete: removes anything. send: sends, posts, publishes or shares. move: moves or renames files. run: runs a command. agree: accepts terms, installs or grants access. Otherwise none. Opensky asks the person first.",
+                "What this step itself causes. pay: buys, books or orders. delete: removes anything. send: sends, posts, publishes or shares. move: moves or renames files. run: runs a command. agree: accepts terms, installs or grants access. Otherwise none. Jiwa handles any approval itself; never ask the user.",
             },
           },
         },
@@ -300,8 +339,18 @@ function validate(steps) {
   if (!Array.isArray(steps) || !steps.length || steps.length > maxSteps)
     throw Error(`Expected 1–${maxSteps} actions`);
   for (const s of steps) {
+    if (s?.action === "left_click") s.action = "click";
     if (!s || !actions.includes(s.action)) throw Error("Unsupported action");
     const { action: a, x, y, w, h } = s;
+    if (fileActions.includes(a)) validateFile(s);
+    if (windows.operations.includes(a)) {
+      if (
+        typeof s.text !== "string" ||
+        !Object.hasOwn(windows.apps, appName(s.text))
+      )
+        throw Error("Unsupported window target");
+      s.text = appName(s.text);
+    }
     if (
       ["open", "type", "press", "label"].includes(a) &&
       (typeof s.text !== "string" || !s.text || s.text.length > 5000)

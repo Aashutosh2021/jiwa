@@ -58,8 +58,30 @@ function alignWindowsPointer(target, current, screen, move, mode) {
   throw Error("Paused · The pointer moved off target");
 }
 
+// A non-repeating key can stay marked down long after the last input.
+// Check Windows idle time again on every positive sample. A fresh event,
+// even on the same key, immediately restores the takeover signal.
+function filterIdleKeyState(read, idleMs) {
+  return (vk) => {
+    const state = read(vk);
+    if (
+      state >= 0 ||
+      vk <= 18 ||
+      vk === 27 ||
+      vk === 46 ||
+      (vk >= 91 && vk <= 93) ||
+      (vk >= 160 && vk <= 165)
+    )
+      return state;
+    const idle = idleMs();
+    return idle >= 2000 && idle < 0x80000000 ? 0 : state;
+  };
+}
 function* windowsKeys(held) {
   for (let vk = 8; vk < 223; vk++) {
+    // Some media devices leave VK_MEDIA_PLAY_PAUSE latched even at rest.
+    // It cannot type into the target. Still check every other keyboard key.
+    if (vk === 0xb3) continue;
     // VK_GAMEPAD_A through VK_GAMEPAD_RIGHT_THUMBSTICK_LEFT are controller
     // states. A separately mapped keyboard key still counts as typing.
     if (vk >= 0xc3 && vk <= 0xda) continue;
@@ -125,6 +147,7 @@ function waitForEnterRelease(held, options) {
 }
 
 module.exports = {
+  filterIdleKeyState,
   pointerMode,
   movedDuringAction,
   watchMovement,

@@ -40,8 +40,40 @@
     <main>
       <header>
         <button data-tab="models" id="model">Local commands</button
-        ><span class="push"></span><span id="hands" hidden>Hands-free</span
-        ><span id="privacy">Mic off</span
+        ><span class="push"></span><span id="hands" hidden>Hands-free</span>
+        <div id="updates">
+          <button
+            id="upgrade"
+            type="button"
+            aria-label="Check for updates"
+            aria-describedby="release"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M12 3v12m-5-5 5 5 5-5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"
+              />
+            </svg>
+          </button>
+          <div id="updateCard">
+            <div class="updatePanel">
+              <div class="updateLine">
+                <b id="release" role="status"></b
+                ><span id="updatePercent"></span>
+              </div>
+              <progress
+                id="updateBar"
+                max="100"
+                aria-label="Update download"
+                hidden
+              ></progress>
+              <div id="updateHint"></div>
+              <label
+                ><input id="daily" type="checkbox" /> Check GitHub daily</label
+              >
+            </div>
+          </div>
+        </div>
+        <span id="privacy">Mic off</span
         ><button data-op="stop" id="stop">■ Stop <kbd>Esc</kbd></button>
       </header>
       <section id="home">
@@ -115,8 +147,12 @@
         </article>
         <article>
           <label
+            ><input type="checkbox" id="liveReplies" /> Play Gemini Live voice
+            replies</label
+          >
+          <label
             ><input type="checkbox" id="sound" /> Play a soft chime when Jiwa
-            starts and stops listening</label
+            starts or stops listening and finishes a quick action</label
           >
         </article>
         <article data-windows>
@@ -134,6 +170,23 @@
       </section>
       <section hidden id="models">
         <h1>Connections</h1>
+        <article id="taskControls">
+          <h3>Desktop control</h3>
+          <label
+            ><input type="checkbox" id="routine" /> Hands-free: never ask for
+            approval</label
+          >
+          <p id="routineInfo">
+            Jiwa does everything you ask without approval popups and fixes its
+            own mistakes. Press Esc to stop.
+          </p>
+          <div class="fileRow">
+            <button id="chooseFile">Choose file</button>
+            <button id="showFile" hidden>Show in folder</button>
+            <button id="forgetFile" hidden>Clear</button>
+          </div>
+          <small id="taskFile" role="status"></small>
+        </article>
         <p>Choose how Jiwa understands your screen.</p>
         <article>
           <small>Current connection</small>
@@ -166,6 +219,22 @@
       </section>
       <section hidden id="history">
         <h1>Activity</h1>
+        <article id="analyticsCard" hidden>
+          <label
+            ><input
+              type="checkbox"
+              id="analytics"
+              aria-describedby="analyticsInfo"
+            />
+            Share usage with Google Analytics</label
+          >
+          <p id="analyticsInfo">
+            Optional and off by default. Google receives a random identifier,
+            device and network information, version, active time, provider
+            category and feature counts. No commands, recordings, screenshots or
+            keys. Turn this off to stop sharing and clear local analytics data.
+          </p>
+        </article>
         <p>Recent events on this device. Cleared on exit.</p>
         <button data-op="demo" id="demo" hidden>Test Freefall offline</button>
         <button id="clear">Clear</button>

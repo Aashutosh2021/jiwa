@@ -2,6 +2,15 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { search, translateCommand } = require("../app/jiwa-commands");
 const { local } = require("../app/commands");
+test("Google Chrome commands avoid web search", () => {
+  for (const command of ["Google Chrome band kar de", "Google Chrome kholo"])
+    assert.equal(search(command, "google"), undefined);
+  assert.equal(translateCommand("Google Chrome kholo"), "open chrome");
+  assert.equal(
+    search("Google par chrome downloads"),
+    "https://www.google.com/search?q=chrome%20downloads",
+  );
+});
 test("YouTube launch, follow-up search and Calculator", () => {
   for (const phrase of ["open YouTube", "YouTube kholo", "YouTube khol do"])
     assert.equal(search(phrase), "https://www.youtube.com/");

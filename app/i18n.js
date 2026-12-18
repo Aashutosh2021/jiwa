@@ -460,10 +460,10 @@ const korean = {
   "Moving, sending, buying, deleting": "이동, 전송, 구매, 삭제",
   "Every click and keystroke": "모든 클릭과 키 입력",
   "Slower. You approve each step.": "더 느립니다. 단계마다 승인합니다.",
-  Never: "안 함",
-  "Never asks": "확인하지 않음",
+  "Hands-free": "핸즈프리",
   "Clicks and typing": "클릭과 입력",
-  "Opensky acts without checking with you.": "Opensky가 확인 없이 작업합니다.",
+  "Jiwa never asks. Everything you request runs automatically, and it fixes its own mistakes.":
+    "Jiwa는 묻지 않습니다. 요청한 모든 작업을 자동으로 실행하고 실수도 스스로 고칩니다.",
   "A wrong click could send, buy or delete something. Stop still works at any time.":
     "잘못 클릭하면 전송, 구매 또는 삭제될 수 있습니다. 언제든지 중지할 수 있습니다.",
   "You can always say or press Stop.":
@@ -1167,10 +1167,10 @@ const simplifiedChinese = {
   "Moving, sending, buying, deleting": "移动、发送、购买、删除",
   "Every click and keystroke": "每次点按和按键",
   "Slower. You approve each step.": "较慢。每一步都由你批准。",
-  Never: "从不",
-  "Never asks": "从不询问",
+  "Hands-free": "免手动操作",
   "Clicks and typing": "点按和输入操作",
-  "Opensky acts without checking with you.": "Opensky 会直接操作，不再询问。",
+  "Jiwa never asks. Everything you request runs automatically, and it fixes its own mistakes.":
+    "Jiwa 不会请求确认。你要求的所有操作都会自动执行，出错时也会自行纠正。",
   "A wrong click could send, buy or delete something. Stop still works at any time.":
     "误点可能会发送、购买或删除内容。你仍可随时停止。",
   "You can always say or press Stop.": "你随时可以说“停止”或按停止。",
@@ -1924,10 +1924,10 @@ const traditionalChinese = {
   "Moving, sending, buying, deleting": "移動、傳送、購買、刪除",
   "Every click and keystroke": "每次點按和按鍵",
   "Slower. You approve each step.": "較慢。每一步都由你核准。",
-  Never: "永不",
-  "Never asks": "永不詢問",
+  "Hands-free": "免手動操作",
   "Clicks and typing": "點按和輸入操作",
-  "Opensky acts without checking with you.": "Opensky 會直接操作，不再詢問。",
+  "Jiwa never asks. Everything you request runs automatically, and it fixes its own mistakes.":
+    "Jiwa 不會請你確認。你要求的所有操作都會自動執行，出錯時也會自行修正。",
   "A wrong click could send, buy or delete something. Stop still works at any time.":
     "誤按可能會傳送、購買或刪除內容。你仍可隨時停止。",
   "You can always say or press Stop.": "你隨時可以說「停止」或按停止。",

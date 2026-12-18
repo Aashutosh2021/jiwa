@@ -1,7 +1,7 @@
 const spec = require("./wake.json");
 class Listener {
   until = 0;
-  hear(raw, now = Date.now()) {
+  hear(raw, now = Date.now(), requirePrefix = false) {
     let s = raw
       .trim()
       .toLowerCase()
@@ -13,7 +13,7 @@ class Listener {
       spec.commands[k].includes(s),
     );
     if (command === "stop") return "stop";
-    if (!prefix && now >= this.until) return;
+    if (!prefix && (requirePrefix || now >= this.until)) return;
     if (command === "sleep") {
       this.until = 0;
       return command;

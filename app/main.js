@@ -1,6 +1,7 @@
 const {
   app,
   BrowserWindow,
+  dialog,
   globalShortcut,
   Notification,
   ipcMain,
@@ -85,10 +86,18 @@ const { Updates } = require("./updates");
 const { permissions, requestMicrophone, OldAccess } = require("./permissions");
 const { compact, BarBounds } = require("./bar-bounds");
 const { Visibility, watchActiveWindow } = require("./visibility");
-const { Guard, Changed, needsReview } = require("./controls/guard");
-const { humanPath, settleBeforeClick } = require("./motion");
+const {
+  Guard,
+  Changed,
+  needsReview,
+  missedClick,
+} = require("./controls/guard");
+const { humanPath, settleBeforeClick, wheelPath } = require("./motion");
 const { Answer } = require("./controls/answer");
 const { frontApp } = require("./controls/front");
+const { operations, planWindow } = require("./window-control");
+const { TaskFiles, windowsChooser, gmailURL } = require("./task-files");
+const taskFiles = new TaskFiles((name) => app.getPath(name));
 const { Numbers, numberCommand } = require("./controls/numbers");
 const { platformAccess } = require("./controls/platform");
 const { pointTarget } = require("./controls/map");
@@ -121,12 +130,17 @@ let visibility;
 const provider = () =>
   config.provider || availableKey(config, providerEnv) || "chatgpt";
 let auth;
+let chatAudioModels;
+function rememberModels(models) {
+  chatAudioModels = models.filter((m) => m.audio).map((m) => m.id);
+  return models;
+}
 async function account(login) {
   auth?.close("Sign-in cancelled.");
   const client = (auth = new Server());
   try {
     const list = async () =>
-      codexModels((await client.request("model/list")).data);
+      rememberModels(codexModels((await client.request("model/list")).data));
     if (await client.account()) return await list();
     if (!login) return [];
     const { authUrl, loginId } = await client.request("account/login/start", {
@@ -163,6 +177,7 @@ async function account(login) {
   }
 }
 const localOnlyMessage = "Try scroll, screenshot, open or label.";
+const movedTargetNote = "The target moved. No further input was sent.";
 function setupHandler(name, fn) {
   if (!waylandOnly) ipcMain.handle(name, fn);
 }
@@ -188,6 +203,7 @@ let bar,
   onDevice,
   live,
   voice = false,
+  awaitingMic = false,
   busy = false,
   epoch = 0,
   previous,
@@ -378,9 +394,9 @@ const guard = new Guard({
   reviewMode,
   patchMatches: comparePatch,
 });
-// People who set up an earlier version keep the questions they chose then.
+// Jiwa is hands-free unless someone chose to review actions in Settings.
 function reviewMode() {
-  return config.reviewMode || (config.onboarded ? "all" : "matters");
+  return config.reviewMode || "never";
 }
 // The answer to a question is always recognized on this computer. Without a
 // speech server here, people click or use the keys. It never goes to an AI.
@@ -447,12 +463,25 @@ const permissionState = () =>
     driver.gnome,
   );
 const login = new Login({ app });
+const metrics = require("./analytics").analytics({
+  version: require("../package.json").version,
+  platform: process.platform,
+  save: (analytics) => write({ ...config, analytics }),
+  active: () =>
+    !!(
+      busy ||
+      voice ||
+      hub?.occupied() ||
+      ((hub?.window.isFocused() || bar?.isFocused()) &&
+        require("electron").powerMonitor.getSystemIdleTime() < 60)
+    ),
+});
 const updates = new Updates({
   tr,
   app,
   shell,
   Notification,
-  busy: () => busy || voice,
+  busy: () => busy || voice || reviewing() || hub?.occupied(),
   beforeRestart: () => stop(),
   // The bar asks, so the answer is one of its two buttons.
   ask: async ({ title, text, action }) => {
@@ -478,6 +507,20 @@ const updates = new Updates({
   },
 });
 let updateProgress = "";
+updates.changed = () => hub?.notify("updates");
+updates.downloaded = () => metrics.send("update_downloaded");
+updates.announce = (version) => {
+  if (!Notification.isSupported()) return;
+  const notice = new Notification({
+    title: "Jiwa " + version + " is available",
+    body: "Open Jiwa to review the update.",
+  });
+  notice.on("click", () => hub?.show());
+  notice.show();
+};
+function scheduleUpdates() {
+  updates.schedule(config.automaticUpdates !== false, () => updates.scan(true));
+}
 // Name GitHub before the first daily check. The bar shows this only when it
 // has nothing else to say, so it comes back until someone answers.
 function tellAboutUpdates() {
@@ -494,7 +537,10 @@ function tellAboutUpdates() {
   });
 }
 async function checkForUpdates() {
-  if (hub) return end("note", "Jiwa is a local development build.");
+  if (hub) {
+    hub.show();
+    return updates.scan();
+  }
   await updates.check();
 }
 function write(next) {
@@ -509,11 +555,18 @@ function change(name, value) {
   if (name === "autoListen" && value && config.voice === false)
     throw Error("Turn on Voice first.");
   write(next);
-  if (name === "automaticUpdates" && !hub) updates.schedule(value);
+  if (name === "automaticUpdates") scheduleUpdates();
   if (name === "show") applyPresence();
   // These shape a session, so the next request starts a new one.
   if (
-    ["language", "preferences", "speed", "localVoice", "voice"].includes(name)
+    [
+      "language",
+      "preferences",
+      "speed",
+      "localVoice",
+      "voice",
+      "reviewMode",
+    ].includes(name)
   )
     stop();
   refreshSettings();
@@ -538,6 +591,7 @@ function settings() {
     updateProgress,
     provider: connection,
     configured: configured(),
+    chatAudioModels,
     model: modelSettings(config, providerEnv)[connection] || chosen,
     models: modelSettings(config, providerEnv),
     locale,
@@ -1030,6 +1084,7 @@ function stop(message = "") {
   closeLabelWorker();
   const listened = voice;
   voice = busy = false;
+  awaitingMic = false;
   // The dashboard plays the closing chime and listens for Hey Jiwa again.
   if (listened) hub?.notify("ended", "Voice session ended");
   visibility?.restore();
@@ -1236,6 +1291,12 @@ async function openProgram(name) {
 }
 // What the bar says while something happens. Never the words being typed.
 function doing({ action, text }) {
+  if (operations.includes(action))
+    return action.replace("_", " ") + " · " + text;
+  if (action === "gmail_compose") return "Opening Gmail";
+  if (action === "select_file") return "Selecting file";
+  if (action === "save_screenshot") return "Saving screenshot";
+  if (action === "attach_file") return "Checking attachment";
   if (action === "open")
     return tr("Opening {name}", {
       name: text.replace(/^\w/, (c) => c.toUpperCase()),
@@ -1322,16 +1383,21 @@ async function execute(steps, localOnly, resolveStep) {
   };
   // After one out-of-date look, the retried step is shown to the person.
   let askNext = false;
+  let retryClick;
+  let retriedIndex = -1;
   for (let index = 0; index < steps.length; index++) {
     const step = steps[index];
     let approved = false;
+    let s = retryClick || step;
+    const retargeted = !!retryClick;
+    retryClick = null;
+    let inputSent = false;
     try {
       hub?.notify(
         "step",
         doing(step) + (step.target ? " · " + step.target.slice(0, 40) : ""),
       );
-      let s = step;
-      if (resolveStep) {
+      if (resolveStep && !retargeted) {
         await check();
         s = await resolveStep(step, check);
         await check();
@@ -1339,9 +1405,19 @@ async function execute(steps, localOnly, resolveStep) {
         validate([s]);
       }
       const a = s.action;
+      const inspectNext = () => {
+        if (index < steps.length - 1)
+          result +=
+            " Remaining actions were skipped. Inspect the new screen and continue the requested task.";
+      };
       if (token !== epoch) throw Error("Cancelled");
       // A model's click lands on the control it meant, not a few pixels off.
-      if (!localOnly && a.includes("click") && s.x != null) {
+      if (
+        !localOnly &&
+        !retargeted &&
+        a.includes("click") &&
+        (s.x != null || s.target)
+      ) {
         s = await guard.aim(s);
         if (token !== epoch) throw Error("Cancelled");
       }
@@ -1350,15 +1426,29 @@ async function execute(steps, localOnly, resolveStep) {
       if (!["label", "line", "box", "open", "record"].includes(a))
         observed = await check();
       status(doing(s));
-      // Approval may move the pointer. Preserve the original destination for
-      // model clicks that omitted a position. Explicit built-in commands keep
-      // their existing behavior, including the local scroll shortcut.
-      if (!localOnly && a.includes("click") && s.x == null) {
+      const windowAction = operations.includes(a)
+        ? planWindow(
+            s.text,
+            a,
+            process.platform === "win32"
+              ? screen.dipToScreenRect(null, primary().workArea)
+              : primary().workArea,
+          )
+        : null;
+      // An approval can move the pointer away from the intended click.
+      if ((!localOnly || hub) && a.includes("click") && s.x == null) {
         const x = ((last.x - bounds.x) * 1000) / bounds.width,
           y = ((last.y - bounds.y) * 1000) / bounds.height;
         if (!(x >= 0 && y >= 0 && x < 1000 && y < 1000))
           throw Error("Pointer outside the primary display.");
         s = { ...s, x, y };
+        // For a local "click here", bind the control at the original
+        // pointer instead of guessing where it went after a layout shift.
+        if (localOnly && reviewMode() === "never") {
+          const frame = await guard.read();
+          signal.throwIfAborted();
+          await guard.observe(frame);
+        }
       }
       // Bind each key step before review. An earlier click may legitimately
       // select a window, but approval must never transfer to another one.
@@ -1388,10 +1478,13 @@ async function execute(steps, localOnly, resolveStep) {
             "double_click",
             "record",
             "copy_region",
+            "save_screenshot",
+            "close_window",
           ].includes(a)
         )
           ? {}
           : await guard.before(s, check, {
+              retargeted,
               requireReview:
                 (!!resolveStep && reviewMode() !== "never") || askNext,
               usePointer: process.platform === "win32",
@@ -1406,7 +1499,103 @@ async function execute(steps, localOnly, resolveStep) {
         const feedback = await guard.after(s, index < steps.length - 1);
         if (feedback) result = [result, feedback].filter(Boolean).join(" ");
       };
+      if (windowAction) {
+        result = await windowAction(check);
+        if (index < steps.length - 1) await verify();
+        if (guard.unverified) break;
+        continue;
+      }
+      if (a === "save_screenshot") {
+        taskFiles.current = null;
+        if (visibility.park()) await delay(80);
+        await check();
+        const image = await media("crop", { x: 0, y: 0, w: 1000, h: 1000 });
+        await check();
+        let directory;
+        if (s.text === "choose") {
+          const picked = await dialog.showOpenDialog({
+            title: "Where should Jiwa save the screenshot?",
+            properties: ["openDirectory", "createDirectory"],
+          });
+          if (picked.canceled || !picked.filePaths[0])
+            throw Error("Save cancelled.");
+          directory = picked.filePaths[0];
+          await check(true);
+        }
+        const file = await taskFiles.save(image, s.text, signal, directory);
+        result =
+          "Screenshot saved in " +
+          (directory ? "chosen folder" : s.text || "Pictures/Jiwa") +
+          ": " +
+          file;
+        hub?.notify("step", result);
+        if (directory) {
+          inspectNext();
+          break;
+        }
+        continue;
+      }
+      if (a === "select_file") {
+        const file = await taskFiles.select(
+          s.text,
+          async () => {
+            const picked = await dialog.showOpenDialog({
+              title: "Choose a file for Jiwa",
+              properties: ["openFile"],
+            });
+            return picked.canceled ? null : picked.filePaths[0];
+          },
+          signal,
+        );
+        result = "File selected: " + file;
+        hub?.notify("step", result);
+        inspectNext();
+        break;
+      }
+      if (a === "gmail_compose") {
+        await check();
+        await shell.openExternal(gmailURL(s.text));
+        result =
+          "Gmail compose requested. Check the recipient and wait for Gmail to load.";
+        await delay(850);
+        await verify();
+        inspectNext();
+        break;
+      }
+      if (a === "attach_file") {
+        const selected = taskFiles.current;
+        const file = await taskFiles.verified(selected);
+        if (process.platform !== "win32")
+          throw Error("Choose the selected file in the browser upload dialog.");
+        const attach = windowsChooser();
+        // Hands-free attaches straight away. Other modes confirm first.
+        if (reviewMode() !== "never") {
+          const { response } = await dialog.showMessageBox({
+            type: "question",
+            title: "Jiwa",
+            message: "Attach this file to the current browser page?",
+            detail:
+              file +
+              "\n\nCheck the site and recipient before uploading. A website may receive the file immediately.",
+            buttons: ["Cancel", "Attach file"],
+            cancelId: 0,
+            defaultId: 0,
+            noLink: true,
+          });
+          if (response !== 1) throw Error("Action cancelled");
+          await delay(150);
+        }
+        await check(true);
+        await taskFiles.verified(selected);
+        await attach(file, signal);
+        result =
+          "File picker submitted. Verify the file name and wait for upload completion before sending.";
+        await verify();
+        inspectNext();
+        break;
+      }
       if (before.pressed) {
+        inputSent = true;
         await delay(55);
         await verify();
         if (guard.unverified) break;
@@ -1509,7 +1698,7 @@ async function execute(steps, localOnly, resolveStep) {
           alignWindowsPointer(last, observed, screen, driver.move, mode);
       }
       if (a.includes("click")) {
-        if (!localOnly) {
+        if (!localOnly || before.frame) {
           const clickPoint =
             process.platform === "win32"
               ? screen.dipToScreenPoint(last)
@@ -1519,6 +1708,7 @@ async function execute(steps, localOnly, resolveStep) {
           if (process.platform === "win32")
             alignWindowsPointer(last, current, screen, driver.move, mode);
         }
+        inputSent = true;
         await driver.click(
           last,
           a === "right_click" ? "right" : "left",
@@ -1540,8 +1730,15 @@ async function execute(steps, localOnly, resolveStep) {
         }
       }
       if (a === "scroll") {
-        await check();
-        await driver.scroll(s.dy);
+        const wheel =
+          process.platform === "win32" && config.slow
+            ? wheelPath(s.dy)
+            : [{ dy: s.dy }];
+        for (const tick of wheel) {
+          if (tick.delay) await delay(tick.delay);
+          await check();
+          await driver.scroll(tick.dy);
+        }
       }
       if (a === "press") {
         await checkKeys();
@@ -1599,6 +1796,34 @@ async function execute(steps, localOnly, resolveStep) {
       askNext = false;
       if (guard.unverified) break;
     } catch (error) {
+      if (
+        error?.changed &&
+        !approved &&
+        !error.reviewed &&
+        !inputSent &&
+        reviewMode() === "never" &&
+        token === epoch &&
+        !signal.aborted &&
+        s?.action.includes("click") &&
+        retriedIndex !== index
+      ) {
+        retriedIndex = index;
+        hub?.notify("step", "Finding the control again");
+        retryClick = await guard.refind(s, check);
+        if (retryClick) {
+          index--;
+          continue;
+        }
+      }
+      // A saved sequence has no model to read recovery instructions.
+      // It must not report completion if this step could not be verified.
+      if (resolveStep && reviewMode() === "never") {
+        if (error?.changed)
+          throw Error("Could not verify the workflow target.");
+        throw error;
+      }
+      if (localOnly && error?.changed && reviewMode() === "never")
+        return movedTargetNote;
       const next = await recoverChange(error, step, {
         localOnly,
         token,
@@ -1618,6 +1843,28 @@ async function execute(steps, localOnly, resolveStep) {
   }
   return result;
 }
+// The person pressed Stop or Esc, cancelled a picker, or moved the mouse or
+// typed. That always ends the task, even hands-free.
+function stoppedByPerson(error) {
+  return (
+    error?.name === "AbortError" ||
+    /^(?:Cancelled|Action cancelled|Save cancelled|File selection cancelled|Paused · You took control)/.test(
+      String(error?.message ?? ""),
+    )
+  );
+}
+const fixItYourself =
+  " Look at the new screenshot, work out what went wrong and fix it another way: the right element, the keyboard, waiting for the page to load, closing a popup in the way, or undoing a wrong step. Then finish the task. Do not ask the user.";
+// Hands-free: a step that failed goes back to the model with the reason, so
+// it can correct itself instead of the person getting a pause to click.
+function failedStep(step, error) {
+  const why = String(error?.message || "Unknown error")
+    .replace(/^Paused · /, "")
+    .slice(0, 200);
+  return (
+    "The " + step.action + " step did not work: " + why + "." + fixItYourself
+  );
+}
 // The screen moved on between the model's look and the input. Nothing was
 // sent, so don't stop the person with a pause. Tell the model what happened;
 // it gets a fresh screenshot with the result and looks again. If that keeps
@@ -1630,15 +1877,18 @@ async function recoverChange(
 ) {
   if (localOnly || token !== epoch || guard.signal.aborted) return null;
   const handsFree = reviewMode() === "never";
+  const skipped = remaining ? " Remaining actions were skipped." : "";
   // Hands-free: nothing was sent, so the model looks again and tries
   // another way. The person is never asked to click anything.
   if (handsFree && typeof error?.recover === "string") {
     hub?.notify("step", "Looking at the screen again");
-    return (
-      error.recover + (remaining ? " Remaining actions were skipped." : "")
-    );
+    return error.recover + skipped;
   }
-  if (!error?.changed) return null;
+  if (!error?.changed) {
+    if (!handsFree || stoppedByPerson(error)) return null;
+    hub?.notify("step", "Something went wrong · fixing it");
+    return failedStep(step, error) + skipped;
+  }
   // Someone who reviews every action, or who approved this one, hears about
   // a change. The retried step shown after an out-of-date look is the
   // exception: it reports back instead of stopping a second time.
@@ -1659,17 +1909,17 @@ async function recoverChange(
       ? "The active window changed while typing, so typing stopped. Some of the text may already be there."
       : step.action === "press"
         ? "The active window changed, so the key was not sent."
-        : "Nothing was clicked: the screen changed before the click.";
+        : missedClick;
   return (
     what +
-    " Look at the new screenshot and continue only if it is still needed." +
-    (remaining ? " Remaining actions were skipped." : "")
+    (click
+      ? " Locate the intended control again in the new screenshot. Use its current label and center. Never guess or reuse stale coordinates. Continue the task only once it is clearly identified."
+      : " Look at the new screenshot and continue only if it is still needed.") +
+    skipped
   );
 }
-// Hands-free: the person talks and Jiwa does the work. Nobody is asked to
-// click Allow, so the model must neither ask for permission nor give up.
 const handsFree =
-  "Hands-free mode: the user speaks commands and has already allowed every action they ask for. Never ask for confirmation or permission and never wait for approval; just do the task. Ask a short question only when the request itself is unclear. If a step does not work, look at the new screenshot and try another way (the right element, the keyboard, search, or scrolling) until the task is done. Say briefly why only if it is truly impossible.";
+  "Hands-free mode: the user has already allowed every action they ask for, including clicks, typing, key presses such as meta+d, closing or minimizing windows, uploads and sends. Never ask for permission or confirmation and never ask whether you should do it: do it right away, without narrating between steps. If a step fails, a click misses, the wrong thing opens, nothing changes or a popup gets in the way, look at the new screenshot, work out what went wrong, undo it if needed (escape, alt+left, closing what opened by mistake) and try another way until the requested task is done. Ask a question only when the request is missing something you cannot see or work out, such as an email address. Stop at once when the user says stop, presses Esc or takes over the mouse or keyboard.";
 // Hinglish is shown in Latin letters, even when speech comes back in Devanagari.
 const latin = (text) =>
   languageCode(config.language) === "hi-Latn" ? romanize(text) : text;
@@ -1678,7 +1928,7 @@ let chosen = "";
 function configured() {
   return Boolean(config.provider || availableKey(config, providerEnv));
 }
-function connect() {
+function connect(voiceSession = false) {
   if (waylandOnly) throw Error(tr(localOnlyMessage));
   if (!configured())
     throw Error(
@@ -1687,6 +1937,17 @@ function connect() {
       ),
     );
   clearTimeout(idleTimer);
+  // A prewarmed text thread cannot accept audio just because the mic was clicked.
+  if (
+    live &&
+    voiceSession &&
+    provider() === "chatgpt" &&
+    !config.localVoice &&
+    !live.hasAudio
+  ) {
+    live.close();
+    live = null;
+  }
   if (live) return live;
   const mode = provider();
   const key = apiKey();
@@ -1718,6 +1979,8 @@ function connect() {
   }
   return (live = new Client(key, {
     prepare,
+    voiceSession,
+    catalog: mode === "chatgpt" ? rememberModels : undefined,
     tr: trace,
     provider: mode,
     model: modelSettings(config, providerEnv)[mode],
@@ -1749,13 +2012,54 @@ function connect() {
       guard.observe(frame, share && config.shareControls === true),
     point: (text) => guard.point(text, config.language),
     partial: (text) => ui("partial", latin(text)),
+    heard: (text) => {
+      if (!voice || reviewing()) return;
+      const words = latin(text).slice(-160);
+      ui("heard", words);
+      hub?.notify("heard", words);
+    },
+    playAudio: (chunk) => {
+      if (voice && config.liveReplies !== false && !reviewing())
+        ui("voiceAudio", chunk);
+    },
+    stopAudio: () => ui("silence"),
+    acknowledge: () => {
+      if (voice && config.liveReplies !== false) hub?.acknowledge();
+    },
     numbers: (text) => {
       const command = numberCommand(text, numbers.active, config.language);
       if (command !== undefined) return navigate(command);
       numbers.clear();
     },
-    act: (steps, localOnly) =>
-      act(steps, !!localOnly && !steps.some((s) => needsReview(s))),
+    act: async (steps, localOnly) => {
+      const token = epoch;
+      try {
+        return await act(
+          steps,
+          !!localOnly && !steps.some((s) => needsReview(s)),
+        );
+      } catch (error) {
+        // Hands-free: a request the desktop couldn't carry out (an unknown
+        // app, a bad step) goes back to the model to correct, not to a pause.
+        if (
+          reviewMode() !== "never" ||
+          token !== epoch ||
+          guard.signal.aborted ||
+          stoppedByPerson(error) ||
+          /^Paused · Another action/.test(String(error?.message ?? ""))
+        )
+          throw error;
+        hub?.notify("step", "Something went wrong · fixing it");
+        return (
+          "That request did not work: " +
+          String(error?.message || "Unknown error")
+            .replace(/^Paused · /, "")
+            .slice(0, 200) +
+          "." +
+          fixItYourself
+        );
+      }
+    },
     // After doing something, a few words are enough. An answer stays open.
     done: (message) =>
       message.startsWith("Paused · ")
@@ -1834,9 +2138,19 @@ ipcMain.on("hide", () => {
   stop();
   if (!bar.isDestroyed()) bar.hide();
 });
-ipcMain.on("audio", (_, bytes) => {
+ipcMain.on("audio", (event, bytes) => {
+  if (!bar || bar.isDestroyed() || event.sender !== bar.webContents) return;
   if (setup?.trial) return setup.audio(bytes);
   if (!voice) return;
+  if (awaitingMic && bytes?.byteLength === (live?.rate || 24000) / 25) {
+    awaitingMic = false;
+    hub?.notify(
+      "voice",
+      live?.sessionModel
+        ? "Listening with " + live.sessionModel
+        : "Listening session started",
+    );
+  }
   // While a question is open, nothing said reaches the AI.
   if (reviewing()) answer?.audio(bytes);
   else live?.audio(bytes);
@@ -1882,7 +2196,7 @@ async function startListening(requested, automatic) {
     });
   if (requested !== epoch) return;
   request = "";
-  const client = connect();
+  const client = connect(true);
   if (requested !== epoch) return;
   if (!client.speech?.recognize) numbers.clear();
   if (client.voiceReady) {
@@ -1936,7 +2250,8 @@ async function startListening(requested, automatic) {
     }
   }
   voice = true;
-  hub?.notify("voice", "Listening session started");
+  awaitingMic = true;
+  metrics.send("voice_started", provider());
   ui("busy", false);
   presence?.setToolTip(listeningTip());
   watchEscape();
@@ -2074,7 +2389,25 @@ ipcMain.on("next", (event, act) => {
   if (act.startsWith("setup:")) return setup.open(act.slice(6));
   if (act === "listen") return ui("listen");
   if (act !== "retry" && act !== "carry") return;
-  // A live conversation has no words to repeat.
+  // The microphone may still be streaming after a manual pause. Relinquish
+  // focus from the Carry on button and listen for a fresh voice instruction.
+  if (!request && voice) {
+    if (busy || reviewing()) return;
+    const token = epoch;
+    return release()
+      .then(() => {
+        if (token !== epoch || !voice || busy) return;
+        if (bar.isFocused()) {
+          bar.hide();
+          bar.showInactive();
+        }
+        ui("listening");
+        ui("partial", "Listening — repeat your request");
+      })
+      .catch((e) => {
+        if (token === epoch) stop(e.message);
+      });
+  }
   if (!request) return ui("listen");
   const local =
     shortcuts.match(request, config.language) || isWorkflow(request);
@@ -2109,6 +2442,10 @@ async function run(input) {
   }
   if (live) live.interrupt();
   else cancel();
+  metrics.send(
+    "command_started",
+    saved || step || !configured() ? "local" : provider(),
+  );
   watchEscape();
   clearTimeout(idleTimer);
   const token = epoch;
@@ -2149,7 +2486,9 @@ async function run(input) {
         shortcuts.completed(step);
         const done = tr("Done");
         // Advice about the numbers isn't a success. It goes in the bar.
-        const note = step.action === "numbers" && result && result !== done;
+        const note =
+          result === movedTargetNote ||
+          (step.action === "numbers" && result && result !== done);
         finish(result || done, note ? "note" : "done");
       }
     } else {
@@ -2175,7 +2514,11 @@ async function run(input) {
       });
     }
   } catch (e) {
-    if (token === epoch) stop(e.message);
+    if (token === epoch) {
+      if (e?.changed && reviewMode() === "never")
+        finish(movedTargetNote, "note");
+      else stop(e.message);
+    }
   }
 }
 function windowFor(file, options) {
@@ -2266,6 +2609,11 @@ else
         console.warn("Could not read preferences. Using defaults.");
       }
     }
+    try {
+      if (!waylandOnly) metrics.start(config.analytics);
+    } catch {
+      console.warn("Optional usage analytics unavailable.");
+    }
     packagedWhisper();
     useConnectorFolder(path.join(app.getPath("userData"), "connector"));
     // Voice works with every model here. Keep the choice of anyone who made one.
@@ -2275,8 +2623,7 @@ else
         slow: true,
         ...config,
         onboarded: true,
-        reviewMode: config.reviewMode || "all",
-        automaticUpdates: false,
+        reviewMode: config.reviewMode || "never",
       };
     session.defaultSession.setDisplayMediaRequestHandler(
       async (req, callback) => {
@@ -2399,19 +2746,62 @@ else
     // A login launch waits in the tray; the shortcut and tray menu still work.
     bar.once("ready-to-show", () => {
       barReady = true;
-      if (startedAtLogin) return;
+      if (startedAtLogin && waylandOnly) return;
       if (!waylandOnly) {
         hub = jiwa.start({
+          hidden: startedAtLogin,
+          taskSetting: async (op, value, win) => {
+            if (op === "routine" && typeof value === "boolean")
+              change("reviewMode", value ? "never" : "all");
+            if (op === "forgetFile") taskFiles.current = null;
+            if (op === "showFile")
+              shell.showItemInFolder(
+                await taskFiles.verified(taskFiles.current),
+              );
+            if (op === "chooseFile") {
+              taskFiles.current = null;
+              const selection = await dialog.showOpenDialog(win, {
+                title: "Choose a file for Jiwa",
+                properties: ["openFile"],
+              });
+              if (!selection.canceled && !busy && !voice)
+                await taskFiles.remember(selection.filePaths[0], guard.signal);
+            }
+          },
+          setAnalytics: (enabled) => metrics.toggle(enabled),
+          dictating: () => metrics.send("voice_started", "local"),
+          liveReplies: (enabled) => {
+            write({ ...config, liveReplies: enabled });
+            if (!enabled) ui("silence");
+          },
+          webCommand: () => metrics.send("command_started", "local"),
           stop,
+          scan: () => updates.scan(),
+          install: (version) => updates.install(version),
+          daily: (enabled) => change("automaticUpdates", enabled),
           state: () => ({
+            taskFile:
+              taskFiles.current && path.basename(taskFiles.current.file),
+            chatAudioModels,
+            analyticsEnabled: metrics.enabled,
+            analyticsSupported: !linux,
+            update: updates.status || { phase: "idle" },
+            version: updates.current,
+            daily: config.automaticUpdates !== false,
+            packaged: app.isPackaged,
             configured: configured(),
             provider: configured() ? provider() : "local",
-            model: configured()
-              ? modelSettings(config, providerEnv)[provider()] || chosen
-              : "",
+            model:
+              voice && live?.sessionModel
+                ? live.sessionModel
+                : configured()
+                  ? modelSettings(config, providerEnv)[provider()] || chosen
+                  : "",
             direct: configured() && hearsDirectly() && config.voice !== false,
             active: !!(busy || voice || reviewing()),
             voice: !!voice,
+            startingMic: awaitingMic,
+            liveReplies: config.liveReplies !== false,
             review: reviewMode(),
             shortcut: shortcut ? labels(shortcut).join(" + ") : "",
           }),
@@ -2434,6 +2824,7 @@ else
             }
           },
         });
+        scheduleUpdates();
         return;
       }
       if (!waylandOnly && !config.onboarded)
@@ -2447,6 +2838,7 @@ else
       app.quit();
     });
   });
+app.on("before-quit", () => metrics.end());
 app.on("will-quit", () => {
   cleanup();
   globalShortcut.unregisterAll();

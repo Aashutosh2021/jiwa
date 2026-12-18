@@ -247,12 +247,18 @@ test("an approval applies once to the original target and cannot come from model
     assert(needsReview(step));
   assert(!needsReview({ action: "scroll", dy: 100 }));
 });
-test("action approval level is saved and never loosens by itself", () => {
+test("action approval level is saved and never changes by itself", () => {
   const prefs = { provider: "chatgpt", model: "vision", preferences: "" };
-  assert.equal(saveConfig({}, prefs, {}, {}).reviewMode, "matters");
-  // Someone who set up an earlier version keeps being asked every time.
+  // Jiwa is hands-free unless someone chose to review actions.
+  assert.equal(saveConfig({}, prefs, {}, {}).reviewMode, "never");
   assert.equal(
     saveConfig({ onboarded: true }, prefs, {}, {}).reviewMode,
+    "never",
+  );
+  // Someone who chose to be asked every time keeps that.
+  assert.equal(
+    saveConfig({ onboarded: true, reviewMode: "all" }, prefs, {}, {})
+      .reviewMode,
     "all",
   );
   for (const mode of reviewModes)
@@ -267,7 +273,7 @@ test("action approval level is saved and never loosens by itself", () => {
       "clicks",
     );
 });
-test("a new connection or custom API root resets action approval", () => {
+test("a new connection or custom API root keeps the person's approval level", () => {
   const storage = {
     isEncryptionAvailable: () => true,
     encryptString: (text) => Buffer.from(text),
@@ -293,9 +299,8 @@ test("a new connection or custom API root resets action approval", () => {
     preferences: "",
     reviewMode: "never",
   };
+  // Hands-free stays on when switching AI or API root.
   saved = saveConfig(saved, custom, storage, {});
-  assert.equal(saved.reviewMode, "matters");
-  saved = saveConfig(saved, { ...custom, reviewMode: "never" }, storage, {});
   assert.equal(saved.reviewMode, "never");
   assert.equal(
     saveConfig(saved, { ...custom, slow: true }, storage, {}).reviewMode,
@@ -307,12 +312,12 @@ test("a new connection or custom API root resets action approval", () => {
     storage,
     {},
   );
-  assert.equal(saved.reviewMode, "matters");
-  saved = saveConfig(saved, { ...chatgpt, reviewMode: "never" }, storage, {});
-  assert.equal(saved.reviewMode, "matters");
+  assert.equal(saved.reviewMode, "never");
   saved = saveConfig(saved, { ...chatgpt, reviewMode: "never" }, storage, {});
   assert.equal(saved.reviewMode, "never");
-  saved = saveConfig(saved, custom, storage, {});
+  saved = saveConfig(saved, { ...custom, reviewMode: "matters" }, storage, {});
+  assert.equal(saved.reviewMode, "matters");
+  saved = saveConfig(saved, { ...chatgpt, reviewMode: undefined }, storage, {});
   assert.equal(saved.reviewMode, "matters");
   // Moving to another AI never turns off questions someone asked for.
   saved = saveConfig(saved, { ...chatgpt, reviewMode: "all" }, storage, {});

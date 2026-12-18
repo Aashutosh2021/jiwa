@@ -148,6 +148,7 @@ class Server {
     for (const reject of this.pending.values())
       reject({ error: { message: message || "Cancelled" } });
     this.child.stdin.end();
+    this.child.stdout.destroy();
     this.child.kill();
     if (message) this.onError?.(message);
   }
@@ -218,19 +219,30 @@ class Subscription {
   }
   async start() {
     if (!(await this.server.account()))
-      throw Error("Sign in with ChatGPT in Opensky Settings.");
+      throw Error("Sign in with ChatGPT in Jiwa Settings.");
     const { data } = await this.server.request("model/list");
     const models = require("./providers").codexModels(data);
-    const model = this.model
+    if (this.closed) return;
+    this.catalog?.(models);
+    const selected = this.model
       ? models.find((m) => m.id === this.model)
       : models[0];
+    // Text selection stays saved. Route only direct microphone sessions
+    // to a model that accepts both the screen and spoken input.
+    const direct = this.voiceSession && !this.localVoice;
+    const model =
+      direct && !selected?.audio ? models.find((m) => m.audio) : selected;
+    if (direct && !model)
+      throw Error(
+        "No ChatGPT model on this account accepts microphone audio. Use dictation or choose another voice provider.",
+      );
     if (!model)
       throw Error("Select an available ChatGPT vision model in Settings.");
     this.hasAudio = model.audio;
     // Recheck the live account catalog before requesting higher usage.
     this.tier = model.tiers.find((t) => t.id === this.speed)?.id;
     if (this.tier) this.speech.pauseBlocks = 13;
-    this.selected?.(model.id);
+    this.sessionModel = model.id;
     const { thread } = await this.server.request("thread/start", {
       model: model.id,
       modelProvider: "openai",
@@ -252,7 +264,9 @@ class Subscription {
         },
       ],
     });
+    if (this.closed) return;
     this.threadId = thread.id;
+    this.selected?.(model.id);
   }
   async voiceReady() {
     await this.ready;
