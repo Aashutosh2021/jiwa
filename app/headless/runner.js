@@ -139,6 +139,8 @@ function createRunner({
         await pause(220);
         continue;
       }
+      if (a === "focus")
+        throw Error("Switching windows needs the desktop app.");
       if (a === "wait") {
         await pause(400);
         continue;

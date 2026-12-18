@@ -25,6 +25,7 @@ fs.writeFileSync(
     reviewMode: "matters",
     localVoice: false,
     autoListen: false,
+    spaceShortcuts: true,
     automaticUpdates: false,
   }),
 );
@@ -72,6 +73,14 @@ async function until(fn) {
   }
   throw Error("Timeout: " + fn + " blocks=" + blocks);
 }
+const sample = { pressed: false, count: 0, modifiers: false };
+require("../app/native").spaceKey = () => ({ ...sample });
+async function tapSpace() {
+  sample.pressed = true;
+  sample.count++;
+  await delay(85);
+  sample.pressed = false;
+}
 require("../app/main");
 (async () => {
   const hub = await until(() => find("jiwa.html"));
@@ -105,6 +114,16 @@ require("../app/main");
   console.log("Live reply mute and unmute verified");
   await js("document.getElementById('mic').click()");
   await until(() => blocks > 5);
+  await tapSpace();
+  await until(() => js("pilot.send('state').then(d=>d.muted)"));
+  await delay(1200);
+  const count = blocks;
+  await delay(250);
+  assert.equal(blocks, count, "Muting must stop live audio");
+  await tapSpace();
+  await until(() => blocks > count);
+  assert.equal(await js("pilot.send('state').then(d=>d.muted)"), false);
+  console.log("Space mutes and resumes the fake microphone");
   assert.equal(
     await js("pilot.send('state').then(d => d.voice && !d.startingMic)"),
     true,

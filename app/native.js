@@ -7,6 +7,7 @@ const {
   waitForEnterRelease,
 } = require("./input-guard");
 const { normalizeShortcut } = require("./commands");
+const { windowsSpaceKey } = require("./double-space");
 const mac = process.platform === "darwin";
 const keys = {
   enter: [36, 13],
@@ -73,12 +74,25 @@ function quartz() {
   const idle = lib.func(
     "double CGEventSourceSecondsSinceLastEventType(int, uint32_t)",
   );
+  // State 1 is the keyboard itself, so keys Jiwa sends never count here.
+  const keyState = lib.func("bool CGEventSourceKeyState(int, uint16_t)");
+  const pressCount = lib.func(
+    "uint32_t CGEventSourceCounterForEventType(int, uint32_t)",
+  );
+  const flagsState = lib.func("uint64_t CGEventSourceFlagsState(int)");
+  // ⇧ ⌃ ⌥ ⌘ and fn. Caps Lock doesn't stop a tap.
+  const modifierMask = 0x9e0000;
   const emit = (e) => {
     post(0, e);
     release(e);
   };
   return {
     typing: () => idle(1, 10) < 0.032,
+    spaceKey: () => ({
+      pressed: keyState(1, keys.space[0]),
+      count: pressCount(1, 10),
+      modifiers: (Number(flagsState(1)) & modifierMask) !== 0,
+    }),
     move: (p) => emit(mouse(null, 5, p, 0)),
     click(p, button, count) {
       const right = button === "right";
@@ -141,6 +155,7 @@ function windows() {
     active,
     focus,
     typing: () => windowsTyping(held),
+    spaceKey: windowsSpaceKey(held),
     enterHeld: () => held(13) < 0,
     waitForApprovalRelease: (options) => waitForApprovalRelease(held, options),
     waitForEnterRelease: (options) => waitForEnterRelease(held, options),

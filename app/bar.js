@@ -14,6 +14,8 @@ let prefs,
   hint = "",
   over = false,
   voice = false,
+  // One tap on Space mutes Jiwa while it listens.
+  muted = false,
   audioReady = false,
   busy = false,
   stream,
@@ -38,7 +40,7 @@ function wantedWidth() {
   if (!$("sheet").hidden || !$("settings").hidden) return 352;
   if (mode === "idle" && (!hint || input.value))
     return over || input.value ? 320 : 240;
-  if (mode === "listening" && !said) return 190;
+  if (mode === "listening" && !said && !muted) return 190;
   const style = getComputedStyle(input);
   measure.font = style.font || style.fontSize + " sans-serif";
   const extra = { listening: 180, paused: 88 + $("carry").offsetWidth };
@@ -81,18 +83,21 @@ function refresh() {
   const idle = mode === "idle";
   const running = voice || busy || ["listening", "working"].includes(mode);
   const recording = mode === "recording";
+  // Muted while listening: it says so in place of the voice.
+  const quiet = muted && mode === "listening";
   panel.classList.toggle("wide", idle && (over || typed));
   panel.classList.toggle("listening", mode === "listening");
   panel.classList.toggle("heard", mode === "listening" && !!said);
+  panel.classList.toggle("muted", quiet);
   input.hidden = !idle;
   input.placeholder =
     !$("sheet").hidden && $("sheet").dataset.kind === "reply"
       ? tr("Ask a follow-up…")
       : hint || tr("Ask Opensky…");
-  $("words").hidden = idle || (mode === "listening" && !said);
-  $("words").textContent = said;
+  $("words").hidden = idle || (mode === "listening" && !said && !quiet);
+  $("words").textContent = quiet ? tr("Muted · Tap Space to unmute") : said;
   $("rec").hidden = !recording;
-  $("wave").hidden = mode !== "listening";
+  $("wave").hidden = mode !== "listening" || quiet;
   $("gear").hidden = !idle || !!prefs?.wayland;
   $("carry").hidden = mode !== "paused";
   $("mark").hidden = !["working", "done"].includes(mode);
@@ -109,7 +114,7 @@ function refresh() {
   $("go").replaceChildren(draw(typed ? "send" : "mic"));
   $("go").title = tr(typed ? "Send" : "Start listening");
   $("go").setAttribute("aria-label", $("go").title);
-  if (mode === "listening") wave.start();
+  if (mode === "listening" && !quiet) wave.start();
   else wave.stop();
   fit();
 }
@@ -345,7 +350,7 @@ function reset() {
   context = null;
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
-  voice = audioReady = busy = false;
+  voice = audioReady = busy = muted = false;
   if (!["idle", "done", "paused"].includes(mode)) show("idle");
   refresh();
 }
@@ -591,6 +596,11 @@ sky.on("ui", async (name, data) => {
       break;
     case "listening":
       if (voice) show("listening");
+      break;
+    case "muted":
+      muted = !!data;
+      if (mode === "listening") announce(tr(muted ? "Muted" : "Listening"));
+      refresh();
       break;
     case "answering": {
       clearTimeout(startErrorTimer);

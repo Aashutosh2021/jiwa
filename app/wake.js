@@ -22,5 +22,22 @@ class Listener {
     this.until = now + 30000;
     return command || "wake";
   }
+  // A phrase heard without enough confidence never runs. Stop still stops.
+  // A command said with the wake words is named back, so the person can say
+  // it again. Anything else, such as noise near the wake words, is ignored.
+  doubt(raw) {
+    const s = raw
+      .trim()
+      .toLowerCase()
+      .replace(/[,.!?]+/g, "")
+      .replace(/\s+/g, " ");
+    const prefix = spec.wake.find((p) => s.startsWith(p + " "));
+    const rest = prefix ? s.slice(prefix.length).trim() : s;
+    const command = Object.keys(spec.commands).find((k) =>
+      spec.commands[k].includes(rest),
+    );
+    if (command === "stop") return "stop";
+    if (prefix && command) return command;
+  }
 }
 module.exports = { Listener };

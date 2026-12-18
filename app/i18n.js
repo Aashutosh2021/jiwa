@@ -360,6 +360,9 @@ const korean = {
   "Stopped. Press Esc again to hide.":
     "중지했습니다. 숨기려면 Esc를 다시 누르세요.",
   "Opening {name}": "{name} 여는 중",
+  "Switching to {name}": "{name}(으)로 전환하는 중",
+  "Next: {text}": "다음: {text}",
+  "{found} opened instead of {name}": "{name} 대신 {found}이(가) 열렸습니다",
   "Saved to Movies": "‘동영상’ 폴더에 저장됨",
   "Saved to Videos": "‘비디오’ 폴더에 저장됨",
   "Choose a connection in Settings and save before sharing your screen.":
@@ -687,6 +690,8 @@ const korean = {
   "Choose a model first.": "먼저 모델을 선택하세요.",
 
   Listening: "듣는 중",
+  Muted: "음소거됨",
+  "Muted · Tap Space to unmute": "음소거됨 · 스페이스를 한 번 눌러 해제",
   Working: "작업 중",
 
   "Quit Opensky": "Opensky 종료",
@@ -1074,6 +1079,9 @@ const simplifiedChinese = {
   "Turn on access": "打开权限",
   "Stopped. Press Esc again to hide.": "已停止。再按一次 Esc 可隐藏。",
   "Opening {name}": "正在打开 {name}",
+  "Switching to {name}": "正在切换到 {name}",
+  "Next: {text}": "下一步：{text}",
+  "{found} opened instead of {name}": "打开的是 {found}，不是 {name}",
   "Saved to Movies": "已存储到“影片”文件夹",
   "Saved to Videos": "已保存到“视频”文件夹",
   "Didn’t catch that. Try again?": "没有听清。再说一次？",
@@ -1378,6 +1386,8 @@ const simplifiedChinese = {
   "Choose a model first.": "请先选择模型。",
 
   Listening: "正在聆听",
+  Muted: "已静音",
+  "Muted · Tap Space to unmute": "已静音 · 轻按一次空格键取消静音",
   Working: "正在处理",
 
   "Quit Opensky": "退出 Opensky",
@@ -1831,6 +1841,9 @@ const traditionalChinese = {
   "Turn on access": "開啟權限",
   "Stopped. Press Esc again to hide.": "已停止。再按一次 Esc 可隱藏。",
   "Opening {name}": "正在開啟 {name}",
+  "Switching to {name}": "正在切換到 {name}",
+  "Next: {text}": "下一步：{text}",
+  "{found} opened instead of {name}": "開啟的是 {found}，不是 {name}",
   "Saved to Movies": "已儲存到「影片」檔案夾",
   "Saved to Videos": "已儲存到「影片」資料夾",
   "Didn’t catch that. Try again?": "沒有聽清楚。再說一次？",
@@ -2136,6 +2149,8 @@ const traditionalChinese = {
   "Choose a model first.": "請先選擇模型。",
 
   Listening: "正在聆聽",
+  Muted: "已靜音",
+  "Muted · Tap Space to unmute": "已靜音 · 輕按一次空白鍵取消靜音",
   Working: "正在處理",
 
   "Quit Opensky": "結束 Opensky",

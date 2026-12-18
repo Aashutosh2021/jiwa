@@ -42,6 +42,21 @@ function watchMovement(mode) {
   };
 }
 
+// A hand that just clicked a button may still drift. Until `settleUntil`,
+// follow it instead of reporting a takeover, then measure from where it rests.
+function watchSettling(mode, settleUntil, now = () => performance.now()) {
+  let moved = watchMovement(mode);
+  let origin;
+  return (point) => {
+    origin ??= point;
+    if (!moved(point, now())) return false;
+    if (now() >= settleUntil || distance(origin, point) > 24) return true;
+    moved = watchMovement(mode);
+    moved(point, now());
+    return false;
+  };
+}
+
 // Windows sends a click wherever the cursor is. Use the user's tolerance to
 // decide whether to retry a drifting pointer, never to accept a nearby click.
 function alignWindowsPointer(target, current, screen, move, mode) {
@@ -146,11 +161,25 @@ function waitForEnterRelease(held, options) {
   return waitForRelease(held, [13], options);
 }
 
+// Screenshots and clicks depend on a display's bounds, scale and rotation.
+// The work area alone changes whenever the Dock or taskbar does, for example
+// when macOS adds a minimized window to the Dock, and that moves nothing on
+// screen. Any other or unknown change still counts.
+function displayMoved(changedMetrics) {
+  return !(
+    Array.isArray(changedMetrics) &&
+    changedMetrics.length > 0 &&
+    changedMetrics.every((metric) => metric === "workArea")
+  );
+}
+
 module.exports = {
+  displayMoved,
   filterIdleKeyState,
   pointerMode,
   movedDuringAction,
   watchMovement,
+  watchSettling,
   alignWindowsPointer,
   windowsTyping,
   typeWindowsText,

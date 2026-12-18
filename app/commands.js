@@ -264,6 +264,7 @@ const actions = [
   ...windows.operations,
   ...fileActions,
   "open",
+  "focus",
   "move",
   "click",
   "double_click",
@@ -305,7 +306,7 @@ const tool = {
             text: {
               type: "string",
               description:
-                "For window commands use a named app (" +
+                "For focus give words of a title from the open windows list. For window commands use a named app (" +
                 Object.keys(windows.apps).join(", ") +
                 "). For save_screenshot omit text or use desktop, documents, downloads, pictures or choose. For select_file give a basename or omit it for a picker. For gmail_compose provide one email address. Omit text for attach_file. Otherwise literal typing, label, shortcut or app name: " +
                 appNames.join(", "),
@@ -368,6 +369,17 @@ function validate(steps) {
           : "";
       if (target && a.includes("click")) s.target = target;
       else delete s.target;
+    }
+    if (a === "focus") {
+      const words =
+        typeof s.text === "string"
+          ? s.text
+              .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+              .trim()
+              .slice(0, 120)
+          : "";
+      if (!words) throw Error("Invalid window name");
+      s.text = words;
     }
     if (a === "open") {
       const name = appName(s.text);

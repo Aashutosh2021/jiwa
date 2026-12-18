@@ -286,7 +286,12 @@ function routerModels(data) {
       (a, b) => Number(b.audio) - Number(a.audio) || a.id.localeCompare(b.id),
     );
 }
+// Keep existing choices, including explicit opt-outs from older versions.
+function sharesControls(config, id) {
+  return id !== "minicpm" && config.shareControls === true;
+}
 module.exports = {
+  sharesControls,
   takeProviderEnvironment,
   availableKey,
   modelSettings,

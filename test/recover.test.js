@@ -140,8 +140,8 @@ test("hands-free never asks, even when the screen keeps moving", async () => {
   assert.equal(clicks, 0);
 });
 
-test("a click that changed nothing twice is reported back only in hands-free", async () => {
-  for (const mode of ["never", "matters"]) {
+test("a click that changed nothing twice is reported back unless clicks are reviewed", async () => {
+  for (const mode of ["never", "matters", "clicks"]) {
     const desk = desktop("win32", mode);
     let clicks = 0;
     // The click lands but the screen stays the same.
@@ -149,13 +149,14 @@ test("a click that changed nothing twice is reported back only in hands-free", a
     await desk.act([click]);
     await desk.observe(String(desk.frame));
     const again = desk.act([click, type]);
-    if (mode === "never") {
+    if (mode === "clicks") await assert.rejects(again, /no visible effect/);
+    else {
       const result = await again;
       assert.match(result, /already tried/);
       assert.match(result, /Remaining actions were skipped/);
-    } else await assert.rejects(again, /no visible effect/);
+    }
     assert.equal(clicks, 1, mode);
-    assert.deepEqual(desk.approvals, [], mode);
+    assert.deepEqual(desk.approvals, mode === "clicks" ? ["click"] : [], mode);
     assert.deepEqual(desk.keys, [], mode);
   }
 });

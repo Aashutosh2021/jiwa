@@ -129,6 +129,7 @@ function approve(
     display,
     anchor,
     globalKeys = true,
+    island = false,
     listen: listener,
     onShortcut,
     onVisible,
@@ -148,7 +149,8 @@ function approve(
   return new Promise((resolve) => {
     const { workArea } = display || screen.getPrimaryDisplay();
     const { x, y, height } = workArea;
-    // Drop down from the bar, so the question looks like part of it.
+    // Drop down from the bar, or from the island on a Mac with a notch, so
+    // the question looks like part of it.
     const center = anchor?.center ?? x + workArea.width / 2;
     const top = anchor?.top ?? y + 7;
     const panel = new BrowserWindow({
@@ -271,6 +273,7 @@ function approve(
           picture,
           marker,
           platform: process.platform,
+          look: island ? "island" : "",
           waiting: tr("Waiting for you"),
           stop: tr("Stop"),
           scroll: tr("Scroll to the end first"),

@@ -9,11 +9,12 @@ const { ready, transcribe } = require("./local-services");
 const { instructions } = require("./realtime");
 const { Speech, noTranscript } = require("./speech");
 const { takeProviderEnvironment } = require("./providers");
-const { connectorPath } = require("./connector");
+const { connectorPath, connectorReady } = require("./connector");
 
 function command() {
-  const own = connectorPath();
-  if (own && existsSync(own)) return [own, []];
+  // Jiwa's own copy counts only with its tool helper. Without it, the
+  // sign-in step fetches the package again.
+  if (connectorReady()) return [connectorPath(), []];
   const win = process.platform === "win32";
   const home = homedir();
   const folders = [

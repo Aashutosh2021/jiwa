@@ -83,16 +83,61 @@ function search(s, previous) {
   if (!match) return;
   if (/^(?:search|search karo|search kar do)$/i.test(match[2])) return "query";
   const query = match[2]
+    // "YouTube kholo aur lofi music search karo": opening the site is not
+    // part of what to search for.
+    .replace(
+      /^(?:ko )?(?:kholo|khol do|khol ke|kholke|open karo|open kar do|open karke|खोलो|खोल दो|खोलकर)(?: (?:aur|and|then|phir|और|फिर))? /i,
+      "",
+    )
     .replace(/^search (?:for )?/i, "")
     .replace(/ search (?:karo|kar do)$/i, "")
     .trim();
-  if (!query || query.length > 300) return "query";
   const yt = match[1].toLowerCase() === "youtube";
+  const what = query
+    // "…aur usme X": usme only says where, in the site just opened.
+    .replace(
+      /^(?:usmein|usme|uspe|us par|us pe|wahan|wahaan|उसमें|उसपे|वहां|वहाँ) /i,
+      "",
+    )
+    // "lofi music chalao": the verb is not part of the search.
+    .replace(
+      / (?:kholo|khol do|open karo|open kar do|chalao|chala do|play karo|play kar do|lagao|laga do|dikhao|dikha do|dhundo|dhoondo|search karo|search kar do|खोलो|खोल दो|चलाओ|लगाओ|दिखाओ|ढूंढो)$/i,
+      "",
+    )
+    .trim();
+  if (!what || what.length > 300) return "query";
+  // "yashudeveloper channel kholo": a search for channels only, so the
+  // channel is the first result even when its handle is spelled differently.
+  const channel = yt
+    ? /^(?:open )?(.+?) (?:ka |ki |का |की )?(?:channel|चैनल)$/i.exec(what)
+    : null;
+  if (channel)
+    return (
+      "https://www.youtube.com/results?search_query=" +
+      encodeURIComponent(channel[1].toWellFormed()) +
+      "&sp=EgIQAg%253D%253D"
+    );
   return (
     (yt
       ? "https://www.youtube.com/results?search_query="
       : "https://www.google.com/search?q=") +
-    encodeURIComponent(query.toWellFormed())
+    encodeURIComponent(what.toWellFormed())
   );
 }
-module.exports = { translateCommand, search };
+// "Notepad kholo aur usme hello likho" → ["Notepad kholo", "usme hello likho"].
+// Only the first joining word splits, and the caller checks that the first
+// part is a whole command of its own. Text to type is never split.
+const joiner =
+  /,?\s+(?:aur phir|aur fir|and then|uske baad|iske baad|aur|and|phir|fir|then|और फिर|उसके बाद|और|फिर)\s+/i;
+function splitCommand(s) {
+  const command = s.trim().replace(prefix, "");
+  if (/^(?:type|likho|लिखो|type karo) /i.test(command)) return [command];
+  const at = joiner.exec(command);
+  if (!at || !at.index) return [command];
+  const rest = command.slice(at.index + at[0].length).trim();
+  return rest ? [command.slice(0, at.index), rest] : [command];
+}
+// A later command that only makes sense after the current one.
+const followUp =
+  /^(?:phir|fir|then|and then|aur phir|uske baad|iske baad|फिर|उसके बाद) +(.+)$/i;
+module.exports = { translateCommand, search, splitCommand, followUp };

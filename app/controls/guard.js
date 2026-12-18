@@ -50,6 +50,7 @@ const mutates = (s) =>
     "press",
     "scroll",
     "open",
+    "focus",
     "gmail_compose",
     "attach_file",
     ...require("../window-control").operations,
