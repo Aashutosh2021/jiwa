@@ -27,9 +27,9 @@ Control your desktop in **Hindi, English or Hinglish**. Ask Jiwa to open an app,
 
 All versions are on the [Releases page](https://github.com/AryaBandhu/jiwa/releases).
 
-### Trying v0.8.0
+### What's new in v0.8.0
 
-Use the [0.8.0 command guide](releases/v0.8.0.md) with a preview build. The download links above follow the latest published release.
+Jiwa can follow up to eight supported steps in order, show progress and remember recent requests. See the [0.8.0 command guide](releases/v0.8.0.md) for examples and privacy settings.
 
 - **Smart mouse** previews a click and returns the pointer to its starting position when you leave the mouse alone. Turn it off under **Voice** to keep the pointer at the target.
 - **Voice follow-ups** understand “thoda aur” after scrolling and “dono ko side by side laga do” after opening two apps.
