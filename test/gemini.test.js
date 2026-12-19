@@ -1683,3 +1683,93 @@ test("live layout corrections and negation supersede partial speech", async (t) 
   assert.deepEqual(answers, ["No action taken."]);
   assert.deepEqual(actions, []);
 });
+
+function localVoice(t, run) {
+  const audio = [],
+    results = [];
+  const x = setup(t, "gemini", {
+    desktopRequest: (text) =>
+      require("../app/desktop-voice").desktopRequest(text, "win32"),
+    performDesktop: run,
+    playAudio: (chunk) => audio.push(chunk),
+    done: (text, kind) => results.push({ text, kind }),
+  });
+  return { ...x, audio, results };
+}
+test("a verbal promise alone runs the complete user command once, with no early success audio or late click", async (t) => {
+  const tasks = [];
+  const { bot, results, audio, actions } = localVoice(t, async (task) => {
+    tasks.push(task.kind);
+    return task.kind === "new_tab" ? "New tab opened" : "Minimized 3 windows";
+  });
+  await start(bot);
+  bot.streaming = true;
+  bot.screen.previous = blue;
+  for (const [first, second] of [
+    ["naya tab", " khol do"],
+    ["saari windows", " minimize kar do"],
+  ]) {
+    await bot.receive({ spoken: true, transcript: first });
+    await bot.receive({ transcript: second });
+    await bot.receive({ delta: "Done", audio: [Buffer.alloc(1600)] });
+    assert.equal(tasks.length, results.length);
+    await bot.receive({ done: true });
+    await bot.receive({ calls: [call] });
+    await bot.receive({ done: true });
+  }
+  assert.deepEqual(tasks, ["new_tab", "minimize_all"]);
+  assert.deepEqual(actions, []);
+  assert.deepEqual(audio, []);
+  assert.deepEqual(results, [
+    { text: "New tab opened", kind: "done" },
+    { text: "Minimized 3 windows", kind: "done" },
+  ]);
+});
+test("a second turn-complete event during a local action cannot duplicate it", async (t) => {
+  const gate = Promise.withResolvers();
+  let count = 0;
+  const { bot, results } = localVoice(t, async () => {
+    count++;
+    return gate.promise;
+  });
+  await start(bot);
+  bot.streaming = true;
+  bot.screen.previous = blue;
+  await bot.receive({ spoken: true, transcript: "minimize all" });
+  const pending = bot.receive({ done: true });
+  await bot.receive({ done: true });
+  await bot.receive({ calls: [call] });
+  assert.equal(count, 1);
+  assert.deepEqual(results, []);
+  gate.reject(Error("Minimized 1 of 3 windows."));
+  await pending;
+  assert.deepEqual(results, [
+    { text: "Minimized 1 of 3 windows.", kind: "note" },
+  ]);
+});
+test("late cancellation of a partial tab request cannot execute", async (t) => {
+  const { bot, results } = localVoice(t, () =>
+    assert.fail("Unexpected local action"),
+  );
+  await start(bot);
+  bot.streaming = true;
+  bot.screen.previous = blue;
+  await bot.receive({ spoken: true, transcript: "Naya tab" });
+  await bot.receive({ transcript: " mat kholo" });
+  await bot.receive({ done: true, delta: "Done" });
+  assert.deepEqual(results, [{ text: "No action taken.", kind: "note" }]);
+});
+test("a wait or a missing tool is not completion of an unknown command", async (t) => {
+  const { bot, answers } = setup(t);
+  await start(bot);
+  bot.streaming = true;
+  bot.screen.previous = blue;
+  await bot.receive({ spoken: true, transcript: "click on the blue icon" });
+  await bot.receive({ delta: "It is done.", done: true });
+  assert.match(answers[0], /No desktop action/);
+  await bot.receive({ spoken: true, transcript: "click on the blue icon" });
+  await bot.receive({ calls: [desktopCall("waiting", { action: "wait" })] });
+  await bot.receive({ done: true });
+  await bot.receive({ delta: "I clicked it.", done: true });
+  assert.match(answers[1], /No desktop action/);
+});

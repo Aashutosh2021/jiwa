@@ -158,6 +158,77 @@ function layoutRequest(input, platform = process.platform) {
   return { kind: "layout", apps: names, monitor };
 }
 
+// Match complete requests only. A sentence with a follow-up, a quoted command
+// or a negation must never be reduced to an unrelated desktop action.
+function quickDesktop(text, platform) {
+  let phrase = text
+    .replace(
+      /^(?:click (?:on )?(?:the )?new tab(?: button)?|new tab (?:button )?(?:par|pe) click (?:karo|kar do))$/,
+      "new tab",
+    )
+    .replace(/^(?:mujhe |mere liye |मेरे लिए |can you |could you )/u, "")
+    .replace(/(?:गूगल )?क्रोम/gu, "chrome")
+    .replace(/\bgoogle chrome\b/g, "chrome")
+    .replace(/(?:माइक्रोसॉफ्ट )?एज/gu, "edge")
+    .replace(/टैब/gu, "tab")
+    .replace(/(?:नया|नई|नयी|नए)/gu, "new")
+    .replace(/(?:खोल (?:दो|दे|लो|दीजिए)|खोलो|ओपन (?:करो|कर दो))/gu, "kholo")
+    .replace(/(?:में|पर)/gu, "mein")
+    .replace(/एक/gu, "ek")
+    .replace(/\s+/g, " ")
+    .trim();
+  const browser = "(chrome|edge|firefox|brave|safari|browser)";
+  const app =
+    phrase.match(new RegExp("^" + browser + " (?:(?:mein|me|pe|par|ka) )?")) ||
+    phrase.match(
+      new RegExp(" (?:in |on )?" + browser + "(?: mein| me| par)?$"),
+    );
+  if (app) phrase = phrase.replace(app[0], "").trim();
+  if (
+    /^(?:(?:open|create|add|launch|make) )?(?:(?:a|one|ek|another|an) )?(?:new|naya|nayi|naya sa|blank) tab(?: (?:kholo|khol ?(?:do|de|lo|dena|dijiye)|open (?:karo|kar ?(?:do|de))|banao|bana do))?$/.test(
+      phrase,
+    ) ||
+    /^(?:(?:open|create|add) (?:a |one )?tab|(?:ek )?tab (?:kholo|khol ?(?:do|de|lo)|open karo)|(?:ek )?aur tab (?:kholo|khol do))$/.test(
+      phrase,
+    )
+  ) {
+    if (app?.[1] === "safari" && platform !== "darwin") return;
+    return {
+      kind: "new_tab",
+      browser: app?.[1] === "browser" ? undefined : app?.[1],
+    };
+  }
+  if (app) return;
+  const all = text
+    .replace(
+      /^(?:mere |mere is |is )?(?:windows?|system|pc|laptop|computer|desktop|screen) (?:mein|me|par|pe) /,
+      "",
+    )
+    .replace(/(?:विंडोज़?|विंडोस|विंडो|स्क्रीन|ऐप्स)/gu, "windows")
+    .replace(/(?:मिनिमाइज़?|मिनिमाइज|मिनिमाइस|minimise|minimize)/gu, "minimize")
+    .replace(/(?:कर दो|कर दे|करो|कर दीजिए)/gu, "karo")
+    .replace(/(?:सारी|सारे|सबकी|सभी|सब)/gu, "sab")
+    .replace(/(?:खुली|खुले|खुला)/gu, "khuli")
+    .replace(/(?:जितनी भी|जितने भी)/gu, "jitni bhi")
+    .replace(/(?:हैं|है)/gu, "hai")
+    .replace(/(?:को|उनको|उन सभी को|उन्हें|उसको)/gu, "ko")
+    .replace(/^(?:windows )?में /u, "")
+    .replace(/(?:हुई|हुए)/gu, "hui")
+    .replace(/[,\s]+/g, " ")
+    .trim();
+  if (
+    /^(?:minimize (?:all(?: the| my)?(?: open)?(?: windows?| apps?| applications?| screens?)?|everything)|(?:show (?:the )?desktop|go to (?:the )?desktop|desktop (?:dikhao|dikha do|dikhado)))$/.test(
+      all,
+    ) ||
+    (/^(?:(?:jo|jitni|jitne) (?:bhi )?)?(?:(?:sab|sabhi|saari|sari|saare|sare|all|tamam) )?(?:(?:khuli|khule|open) )?(?:(?:windows?|screens?|apps?|applications?) )?(?:(?:khuli|khule|open) )?(?:(?:hui|huyi|hue|huye) )?(?:(?:hai|hain|h) )?(?:(?:un|unko|unhe|isko|usko|sab|sabko|sabhi|saari|sari|saare|sare|ko) ){0,3}minimize (?:karo|kar ?(?:do|de|lo|dena|dijiye))$/.test(
+      all,
+    ) &&
+      /(?:^| )(?:jitni|jitne|sab|sabko|sabhi|saari|sari|saare|sare|all|tamam)(?: |$)/.test(
+        all,
+      ))
+  )
+    return { kind: "minimize_all" };
+}
 function desktopRequest(input, platform = process.platform) {
   if (
     !["darwin", "win32"].includes(platform) ||
@@ -173,6 +244,8 @@ function desktopRequest(input, platform = process.platform) {
     /^(?:type|write|likho|लिखो|dictate|search) /u.test(text)
   )
     return;
+  const quick = quickDesktop(text, platform);
+  if (quick) return quick;
   const amount =
     /^(?:(?:scroll )?(thoda|thoda sa|zyada|a little|a bit|a lot|थोड़ा) (up|down|upar|neeche|niche|ऊपर|नीचे)(?: scroll)?(?: karo| kar do| करो)?|scroll (up|down) (a little|a bit|a lot|thoda|zyada))$/u.exec(
       text,
@@ -187,11 +260,11 @@ function desktopRequest(input, platform = process.platform) {
   const eng =
     /^(?:(right|double|left)[ -])?click (?:on )?(?:the )?(.{1,72})$/.exec(text);
   const hi =
-    /^(.{1,72}?) (?:par|pe|पर) (?:(right|double|left|राइट|डबल|लेफ्ट) )?(?:click|क्लिक)(?: karo| kar do| kar de| करो| कर दो)?$/u.exec(
+    /^(.{1,72}?) (?:par|pe|पर|पे) (?:(right|double|left|राइट|डबल|लेफ्ट) )?(?:click|क्लिक)(?: karo| kar do| kar de| kar dena| कर दे| करो| कर दो| कर दीजिए)?$/u.exec(
       text,
     );
   if (!eng && !hi) return;
-  const label = eng?.[2] || hi[1];
+  const label = (eng?.[2] || hi[1]).replace(/ बटन$/u, " button");
   if (
     /^(?:left|right|top|bottom|upper|lower|middle|center|red|green|blue|yellow|mouse|above|below|next|previous|back of|where|that|the one)(?: |$)|(?:^| )(?:mat|nahi|nahin|नहीं|मत|instead|unless|except)(?: |$)/u.test(
       label,

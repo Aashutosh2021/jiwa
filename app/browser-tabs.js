@@ -249,6 +249,75 @@ async function closeTabs(
   return "Closed " + done + (done === 1 ? " tab" : " tabs");
 }
 
+// A foreground browser, a hit-tested + control and a new selected tab
+// are three independent checks. Never try a second click after input.
+async function openTab({ reader, check, move, click, delay = wait }) {
+  const read = async (probe) => {
+    await check();
+    const view = await reader.read(probe);
+    await check();
+    return view;
+  };
+  let before;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const view = await read("new-tab");
+    if (
+      view?.tabs?.length &&
+      view.newTab?.length === 2 &&
+      view.newTab.every(Number.isInteger)
+    ) {
+      before = view;
+      break;
+    }
+    await delay(100);
+  }
+  if (!before)
+    throw Error(
+      "I couldn't find the browser's New tab button. Show the tab bar and try again.",
+    );
+  const ids = new Set(before.tabs.map((t) => t.id));
+  if (ids.size !== before.tabs.length || !before.window)
+    throw Error("Could not identify the browser tabs.");
+  for (let i = 0; i < 3; i++) {
+    const point = before.newTab;
+    await move(point);
+    const probe = await read("new-tab");
+    if (
+      probe?.window !== before.window ||
+      probe.tabs?.length !== ids.size ||
+      probe.tabs.some((t) => !ids.has(t.id)) ||
+      !probe.newTab
+    )
+      throw Error("The tab bar changed before the click.");
+    if (point.some((v, n) => v !== probe.newTab[n])) {
+      before = probe;
+      continue;
+    }
+    await check();
+    await click(point);
+    for (let retry = 0; retry < 12; retry++) {
+      await delay(retry === 0 ? 65 : 100);
+      const after = await read();
+      if (!after) continue;
+      if (after.window !== before.window) break;
+      const rows = after.tabs || [];
+      const fresh = rows.filter((t) => !ids.has(t.id));
+      if (
+        rows.length === ids.size + 1 &&
+        fresh.length === 1 &&
+        fresh[0].selected &&
+        rows.filter((t) => t.selected).length === 1 &&
+        new Set(rows.map((t) => t.id)).size === rows.length
+      )
+        return "New tab opened";
+    }
+    throw Error(
+      "I clicked New tab once but couldn't verify a new tab. Check the browser.",
+    );
+  }
+  throw Error("The New tab button kept moving. No click sent.");
+}
+
 async function moveTabPointer(from, to, check, move) {
   const distance = Math.hypot(to.x - from.x, to.y - from.y);
   const frames = Math.max(1, Math.min(7, Math.ceil(distance / 100)));
@@ -263,6 +332,7 @@ async function moveTabPointer(from, to, check, move) {
   }
 }
 module.exports = {
+  openTab,
   browserName,
   tabCommand,
   validateTab,

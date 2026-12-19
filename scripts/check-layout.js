@@ -31,7 +31,7 @@ app
         y: 55 + 32 * i,
         show: false,
         skipTaskbar: true,
-        focusable: false,
+        focusable: true,
       });
       wins.push(w);
       const handle = w.getNativeWindowHandle().readBigUInt64LE();
@@ -88,6 +88,39 @@ app
     );
     await run("undo layout");
     console.log("Isolated Win32 layout check passed");
+    // Use a separate observer so these test windows are external to Jiwa.
+    // The native enumerator receives only this test process's live handles.
+    const { stdout } = await require("node:util").promisify(
+      require("node:child_process").execFile,
+    )(
+      process.execPath,
+      [
+        "-e",
+        `
+        const {minimizeAll,visibleWindows}=require("./app/window-control");
+        const scope=new Set(process.argv.slice(1).map(BigInt));
+        if(scope.size!==4)throw Error("Unexpected test windows");
+        const options={list:()=>visibleWindows(scope),check:async()=>{}};
+        (async()=>{
+          console.log(await minimizeAll(options));
+          console.log(await minimizeAll(options));
+        })().catch(err=>{console.error(err);process.exitCode=1;});
+      `,
+        ...[...own.keys()].map(String),
+      ],
+      {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        windowsHide: true,
+        timeout: 6500,
+      },
+    );
+    console.log(stdout.trim());
+    assert.match(stdout, /Minimized 4 windows/);
+    assert.match(stdout, /No visible app windows/);
+    assert.ok(wins.every((w) => w.isMinimized()));
+    console.log(
+      "Isolated minimize all passed and a repeated command restored nothing",
+    );
     app.exit(0);
   })
   .catch((error) => {

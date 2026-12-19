@@ -441,3 +441,21 @@ test("smart pointer leaves manual movement, held buttons and user preferences al
     );
   }
 });
+
+test("an empty first accessibility read during loading gets one fresh lookup before input", async () => {
+  const desk = movingButton();
+  const access = desk.access;
+  let maps = 0;
+  desk.access = (method, target) => {
+    if (method === "snapshot" && ++maps === 1) return null;
+    return access(method, target);
+  };
+  const result = await desk.performDesktop({
+    kind: "target",
+    label: "connect",
+    gesture: "click",
+  });
+  assert.equal(result, "Done");
+  assert.equal(maps, 2);
+  assert.deepEqual(desk.clicks, [[500, "left"]]);
+});

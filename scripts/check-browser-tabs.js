@@ -14,7 +14,7 @@ const driver = require("../app/native");
 const owner = require("koffi")
   .load("user32.dll")
   .func("uint32_t GetWindowThreadProcessId(void *, _Out_ uint32_t *)");
-async function smoke(count, voice) {
+async function smoke(count, voice, newTabOnly = false) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "JiwaTabs-"));
   const prefix = path.basename(profile);
   const pages = Array.from({ length: count }, (_, i) => {
@@ -25,7 +25,7 @@ async function smoke(count, voice) {
         prefix +
         "-" +
         i +
-        "</title><h1>Jiwa isolated test</h1><div role='tablist'><div role='tab'><button>Close</button></div></div>",
+        "</title><h1>Jiwa isolated test</h1><button style='font-size:24px;padding:18px;margin:42px' onclick=\"document.title+=' clicked';this.innerText='Connected'\">Test Connect</button><div role='tablist'><div role='tab'><button>Close</button><button>New tab</button></div></div>",
     );
     return pathToFileURL(file).href;
   });
@@ -65,8 +65,11 @@ async function smoke(count, voice) {
     assert.equal(view?.tabs.length, pages.length);
     assert.ok(view.tabs.every((t) => t.name.includes(prefix)));
     const { closeTabs } = require("../app/browser-tabs");
-    const check = () =>
-      assert.ok(focused() && !driver.typing(), "Test window no longer active");
+    const check = () => {
+      assert.ok(focused(), "Test window no longer active");
+      assert.ok(!driver.typing(), "Keyboard in use");
+      assert.ok(!driver.pressing(), "Mouse button held");
+    };
     const handle = driver.active();
     const context = {
       windowClosed: () => !driver.isWindow(handle),
@@ -87,6 +90,33 @@ async function smoke(count, voice) {
         driver.click({ x, y }, "left", 1);
       },
     };
+    if (newTabOnly) {
+      const { openTab } = require("../app/browser-tabs");
+      if (voice) {
+        await voice("named_click", check);
+        check();
+        const changed = await reader.read();
+        assert.equal(
+          changed.tabs.find((t) => t.selected).name.split(" clicked").length,
+          2,
+        );
+        console.log("Named control clicked exactly once on synthetic page");
+      }
+      const opened = voice
+        ? await voice("new_tab", check)
+        : await openTab({ ...context, reader });
+      console.log(opened);
+      check();
+      const after = await reader.read();
+      assert.equal(after.tabs.length, pages.length + 1);
+      assert.ok(
+        after.tabs.some(
+          (tab) => tab.selected && !view.tabs.some((old) => old.id === tab.id),
+        ),
+      );
+      console.log("Verified a new selected tab in an isolated browser");
+      return;
+    }
     let expected = pages.length;
     for (const text of ["current", "index:2", "count:2", "others", "all"]) {
       check();
@@ -117,12 +147,20 @@ async function smoke(count, voice) {
     reader.stop();
     if (chrome.exitCode === null) chrome.kill();
     await wait(600);
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+    if (
+      path.dirname(fs.realpathSync(profile)) === fs.realpathSync(os.tmpdir()) &&
+      /^JiwaTabs-[\w-]+$/.test(prefix)
+    )
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 module.exports = smoke;
 if (require.main === module)
-  smoke(Number(process.argv[2]) || 6).catch((err) => {
+  smoke(
+    Number(process.argv[2]) || 6,
+    undefined,
+    process.argv.includes("--new-tab"),
+  ).catch((err) => {
     console.error(err);
     process.exitCode = 1;
   });

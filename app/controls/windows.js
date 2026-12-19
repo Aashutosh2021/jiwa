@@ -274,6 +274,30 @@ public sealed class ActiveWindow {
     }
     return tabs;
   }
+  // Only inspect browser chrome. Never search a web document for a button
+  // with the same name. A center hit must resolve to this exact control.
+  public int[] NewTab() {
+    var queue = new Queue<AutomationElement>();
+    queue.Enqueue(root);
+    while (queue.Count > 0 && remaining > 0) {
+      var parent = queue.Dequeue();
+      for (var el = walker.GetFirstChild(parent,cache); el != null; el = walker.GetNextSibling(el,cache)) {
+        if (--remaining <= 0) return null;
+        var type = el.Cached.ControlType;
+        if (!Allowed(el) || type == ControlType.Document || type == ControlType.TabItem ||
+            type == ControlType.Menu || type == ControlType.MenuItem || Field(type)) continue;
+        if (type != ControlType.Button) { queue.Enqueue(el); continue; }
+        var name = (el.Current.Name ?? "").Trim().ToLowerInvariant();
+        if (name != "new tab" && name != "open a new tab" && name != "open new tab" &&
+            name != "new tab (ctrl+t)" && name != "नया टैब" && name != "नया टैब खोलें") continue;
+        var p = Center(el);
+        if (p == null) continue;
+        var top = Hit(p[0],p[1]);
+        if (top != null && Automation.Compare(top, el)) return p;
+      }
+    }
+    return null;
+  }
 
   void Visit(AutomationElement parent, int depth) {
     if (depth >= 32 || Done()) return;
@@ -331,12 +355,25 @@ $line = [Console]::ReadLine()
 if ($null -eq $line) { exit 0 }
 $request = ConvertFrom-Json -InputObject $line
 $view = [ActiveWindow]::new($request.self)
-if ($request.tabs) {
+if ($request.tabs -or $request.lookup) {
   while ($null -ne $request) {
     try {
-      $tabs = $view.Tabs($request.probe, $request.header)
-      if (!$view.Active()) { throw 'changed' }
-      $writer.WriteLine((ConvertTo-Json -InputObject @{window=$view.window; tabs=$tabs} -Depth 5 -Compress))
+      if ($request.lookup) {
+        if ($request.window) {
+          if ($request.window -cne $view.window) { throw 'changed' }
+          $view.Probe($request.x, $request.y)
+        } else {
+          $view.Walk()
+        }
+        if (!$view.Active()) { throw 'changed' }
+        $writer.WriteLine((ConvertTo-Json -InputObject $view -Depth 4 -Compress))
+      } else {
+        $newTab = $null
+        if ($request.probe -eq "new-tab") { $newTab = $view.NewTab() }
+        $tabs = $view.Tabs($request.probe, $request.header)
+        if (!$view.Active()) { throw 'changed' }
+        $writer.WriteLine((ConvertTo-Json -InputObject @{window=$view.window; tabs=$tabs; newTab=$newTab} -Depth 5 -Compress))
+      }
     } catch { $writer.WriteLine('null') }
     $line = [Console]::ReadLine()
     if ($null -eq $line) { exit 0 }
@@ -444,7 +481,7 @@ function openHelper(start) {
   );
 }
 
-function createAdapter(start = process.platform === "win32" && spawn) {
+function createAdapter(start = process.platform === "win32" && spawn, reader) {
   function run(method, options) {
     const { window, control, signal, check, point } = options ?? {};
     const reading = method === "snapshot",
@@ -467,6 +504,17 @@ function createAdapter(start = process.platform === "win32" && spawn) {
         request.y = point.y;
       }
       request.press = press;
+    }
+    if (reader && !press) {
+      return reader
+        .query({ ...request, lookup: true }, signal, reading ? 4000 : 2400)
+        .then((reply) =>
+          signal?.aborted
+            ? failure
+            : reading
+              ? snapshotData(reply)
+              : sameTarget(reply, window, expected),
+        );
     }
 
     return new Promise((resolve) => {
@@ -581,21 +629,35 @@ function tabReader() {
     timer = setTimeout(stop, 30000);
     timer.unref();
   }
-  function read(probe, header = false) {
-    if (pending) throw Error("Already reading browser tabs");
+  function query(request, signal, limit = 3500) {
+    if (signal?.aborted || pending) return Promise.resolve(null);
     prepare();
     return new Promise((resolve) => {
-      const timeout = setTimeout(stop, 3500);
+      const timeout = setTimeout(stop, limit);
+      signal?.addEventListener("abort", stop, { once: true });
       pending = (value) => {
         clearTimeout(timeout);
+        signal?.removeEventListener("abort", stop);
         pending = null;
         resolve(value);
       };
-      child.stdin.write(
-        JSON.stringify({ self: process.pid, tabs: true, probe, header }) + "\n",
-      );
+      child.stdin.write(JSON.stringify(request) + "\n");
     });
   }
-  return { prepare, read, stop };
+  function read(probe, header = false) {
+    return query({ self: process.pid, tabs: true, probe, header });
+  }
+  return { prepare, read, query, stop };
 }
-module.exports = { createAdapter, tabReader, ...createAdapter() };
+// Reuse only the read-only process within a command. A new ActiveWindow
+// and hit test are required for every lookup. Invokes stay one-shot.
+function controlReader() {
+  const reader = tabReader();
+  return { ...createAdapter(spawn, reader), close: reader.stop };
+}
+module.exports = {
+  createAdapter,
+  tabReader,
+  controlReader,
+  ...createAdapter(),
+};

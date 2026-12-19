@@ -254,9 +254,23 @@ class Guard {
     if (observation?.window && this.activeWindow() !== observation.window)
       stale();
     if (step.action.includes("click") && step.target && step.x == null) {
-      const item = findLabel(await (observation?.map || this.map()), {
-        label: step.target,
-      });
+      let items = await (observation?.map || this.map());
+      signal.throwIfAborted();
+      // Retry an empty read during navigation, never a conflicting match.
+      if (
+        !items.length &&
+        observation?.window &&
+        this.activeWindow() === observation.window
+      ) {
+        await this.delay(125);
+        signal.throwIfAborted();
+        if (this.activeWindow() !== observation.window) stale();
+        items = await this.map();
+        signal.throwIfAborted();
+      }
+      if (observation?.window && this.activeWindow() !== observation.window)
+        stale();
+      const item = findLabel(items, { label: step.target });
       if (!item)
         throw new Changed(
           "No unique control with that name. Check the screen.",

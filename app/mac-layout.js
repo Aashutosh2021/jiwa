@@ -21,6 +21,11 @@ function run(){
   if(!w.exists()||w.name()!==title||(!title&&titles.length>1))throw Error("changed");
   if(w.attributes.byName("AXFullScreen").exists() && w.attributes.byName("AXFullScreen").value())throw Error("fullscreen");
   var mini=w.attributes.byName("AXMinimized");
+  if(req.minimize){
+    mini.value=true;
+    delay(0.12);
+    return JSON.stringify({pid:pid,title:title,minimized:mini.value()});
+  }
   if(req.box){
     if(mini.value()){ mini.value=false; delay(0.15); }
     var b=req.box;
@@ -76,6 +81,14 @@ function macEntry(name, run, found) {
   }
   return {
     id: JSON.stringify(bound),
+    async minimize() {
+      const result = await run({ name, bound, minimize: true });
+      return (
+        !!result?.minimized &&
+        result.pid === bound.pid &&
+        result.title === bound.title
+      );
+    },
     save: () => access(),
     move: (box) => access(box),
     async restore(box) {
@@ -88,4 +101,33 @@ function macEntry(name, run, found) {
     },
   };
 }
-module.exports = { macLayout };
+async function minimizeMacWindows(desktop, check) {
+  const list = (await desktop.fresh()).filter((win) => !win.minimized);
+  if (!list.length) return "No visible app windows to minimize.";
+  let done = 0;
+  for (const name of new Set(list.map((win) => win.name))) {
+    await check();
+    const entries = await macLayout(name, runScript, true).catch(() => []);
+    for (const win of list.filter((item) => item.name === name)) {
+      await check();
+      const matches = entries.filter(
+        (entry) => JSON.parse(entry.id).title === win.title,
+      );
+      if (
+        matches.length === 1 &&
+        (await matches[0].minimize().catch(() => false))
+      )
+        done++;
+    }
+  }
+  if (done !== list.length)
+    throw Error(
+      "Minimized " +
+        done +
+        " of " +
+        list.length +
+        " windows. Check the remaining windows.",
+    );
+  return "Minimized " + done + (done === 1 ? " window" : " windows");
+}
+module.exports = { macLayout, minimizeMacWindows };

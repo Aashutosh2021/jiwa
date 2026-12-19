@@ -154,6 +154,7 @@ function windows() {
   const held = filterIdleKeyState(
     lib.func("int16_t GetAsyncKeyState(int)"),
     () => (lastInput(info) ? (tick() - info.readUInt32LE(4)) >>> 0 : 0),
+    () => (lastInput(info) ? info.readUInt32LE(4) : null),
   );
   // Page Up through the arrows and Delete share scan codes with the keypad.
   // Without the extended flag, Num Lock makes Windows release Shift around them.
@@ -179,17 +180,20 @@ function windows() {
     enterHeld: () => held(13) < 0,
     waitForApprovalRelease: (options) => waitForApprovalRelease(held, options),
     waitForEnterRelease: (options) => waitForEnterRelease(held, options),
-    move: (p) => {
-      if (!move(p.x, p.y)) throw Error("Windows could not move the pointer.");
-    },
+    move: (p) =>
+      held.pointerInput(() => {
+        if (!move(p.x, p.y)) throw Error("Windows could not move the pointer.");
+      }),
     click(p, button, count) {
-      const flag = button === "right" ? 8 : 2;
-      for (let i = 0; i < count; i++) {
-        mouse(flag, 0, 0, 0, 0);
-        mouse(flag * 2, 0, 0, 0, 0);
-      }
+      held.pointerInput(() => {
+        const flag = button === "right" ? 8 : 2;
+        for (let i = 0; i < count; i++) {
+          mouse(flag, 0, 0, 0, 0);
+          mouse(flag * 2, 0, 0, 0, 0);
+        }
+      });
     },
-    scroll: (dy) => mouse(2048, 0, 0, -dy >>> 0, 0),
+    scroll: (dy) => held.pointerInput(() => mouse(2048, 0, 0, -dy >>> 0, 0)),
     key: (code, down) => key(code, down),
     type(value) {
       for (let i = 0; i < value.length; i++)

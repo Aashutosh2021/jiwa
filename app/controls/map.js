@@ -107,10 +107,19 @@ function pointTarget(text, language = "auto", limit = 96) {
   return { label: button + match[2], button };
 }
 function findLabel(items, { label, button }) {
-  const query = label.toLowerCase().trim();
-  const shortName = button?.toLowerCase();
+  const normalize = (s) =>
+    s
+      .normalize("NFC")
+      .toLowerCase()
+      .trim()
+      .replace(/\s+\((?:ctrl|alt|cmd|command|shift)\+[a-z0-9+ ]+\)$/i, "")
+      .replace(/(?:…|\.{3})$/u, "")
+      .trim();
+  const query = normalize(label);
+  const shortName = button && normalize(button);
+  if (!query) return null;
   const matches = items.filter(({ name, role }) => {
-    const fullName = name.toLowerCase();
+    const fullName = normalize(name);
     if (shortName)
       return (
         role === "button" && (fullName === shortName || fullName === query)

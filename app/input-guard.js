@@ -76,11 +76,16 @@ function alignWindowsPointer(target, current, screen, move, mode) {
 // A non-repeating key can stay marked down long after the last input.
 // Check Windows idle time again on every positive sample. A fresh event,
 // even on the same key, immediately restores the takeover signal.
-function filterIdleKeyState(read, idleMs) {
-  return (vk) => {
+function filterIdleKeyState(read, idleMs, lastEvent) {
+  const stale = new Set();
+  let own;
+  function held(vk) {
     const state = read(vk);
+    if (state >= 0) {
+      stale.delete(vk);
+      return state;
+    }
     if (
-      state >= 0 ||
       vk <= 18 ||
       vk === 27 ||
       vk === 46 ||
@@ -89,8 +94,24 @@ function filterIdleKeyState(read, idleMs) {
     )
       return state;
     const idle = idleMs();
-    return idle >= 2000 && idle < 0x80000000 ? 0 : state;
+    if (idle >= 2000 && idle < 0x80000000) {
+      stale.add(vk);
+      return 0;
+    }
+    // Our own mouse event resets GetLastInputInfo. It cannot turn a
+    // previously stale key into a new key press. Any later event can.
+    if (own != null && stale.has(vk) && lastEvent?.() === own) return 0;
+    stale.delete(vk);
+    return state;
+  }
+  held.pointerInput = (send) => {
+    const before = lastEvent?.();
+    const result = send();
+    const after = lastEvent?.();
+    if (after != null && after !== before) own = after;
+    return result;
   };
+  return held;
 }
 function* windowsKeys(held) {
   for (let vk = 8; vk < 223; vk++) {

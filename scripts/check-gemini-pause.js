@@ -4,7 +4,8 @@ const fs = require("node:fs"),
   path = require("node:path"),
   os = require("node:os");
 const delay = require("node:timers/promises").setTimeout;
-const tabs = process.argv.includes("--tabs");
+const actions = process.argv.includes("--actions");
+const tabs = process.argv.includes("--tabs") || actions;
 const editor = process.argv.includes("--editor");
 const snap = process.argv.includes("--snap");
 require("electron").dialog.showErrorBox = (title, text) => {
@@ -43,6 +44,14 @@ mod.Gemini = class extends mod.Gemini {
   constructor(key, callbacks) {
     super(key, {
       ...callbacks,
+      performDesktop: async (task) => {
+        if (actions) {
+          checkChrome();
+          assert.ok(["target", "new_tab"].includes(task.kind));
+        }
+        outcome = await callbacks.performDesktop(task);
+        return outcome;
+      },
       observe: undefined,
       act: async (steps) => {
         requests.push(steps);
@@ -188,6 +197,37 @@ require("../app/main");
     driver.key = () => {
       throw Error("Unexpected keyboard input");
     };
+    if (actions) {
+      const move = driver.move;
+      driver.move = (point) => {
+        checkChrome();
+        move(point);
+      };
+      const done = client.done;
+      client.done = (text, ...rest) => {
+        console.log("Local result", text);
+        done(text, ...rest);
+      };
+      await require("./check-browser-tabs")(
+        3,
+        async (kind, check) => {
+          checkChrome = check;
+          outcome = null;
+          const transcript =
+            kind === "new_tab"
+              ? "naya tab khol do"
+              : "Test Connect par click karo";
+          await client.receive({ spoken: true, transcript });
+          await client.receive({ delta: "I did it", done: true });
+          assert.ok(outcome, "No local action ran");
+          if (kind === "new_tab") assert.equal(outcome, "New tab opened");
+          return outcome;
+        },
+        true,
+      );
+      await js("pilot.send('stop')");
+      return app.exit(0);
+    }
     const phrases = {
       current: "ye tab band karo",
       "index:2": "close the second tab",

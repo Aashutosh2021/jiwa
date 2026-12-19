@@ -112,7 +112,12 @@ const {
 const { humanPath, settleBeforeClick, wheelPath } = require("./motion");
 const { Answer } = require("./controls/answer");
 const { frontApp } = require("./controls/front");
-const { browserName, closeTabs, moveTabPointer } = require("./browser-tabs");
+const {
+  browserName,
+  closeTabs,
+  openTab,
+  moveTabPointer,
+} = require("./browser-tabs");
 const { checkOpened, knownWindow, matchesApp } = require("./open-check");
 const { Desktop } = require("./desktop-state");
 const { Journal } = require("./journal");
@@ -136,6 +141,7 @@ function rememberAction(text) {
 const {
   operations,
   planWindow,
+  minimizeAll,
   layoutWindow,
   apps: windowApps,
 } = require("./window-control");
@@ -1249,7 +1255,7 @@ function listeningTip() {
 }
 function finish(message, kind = "done") {
   // Hands-free: the model already heard that nothing changed and answered.
-  if ((guard.unverified || guard.unverifiedClick) && reviewMode() !== "never") {
+  if (guard.unverifiedClick || (guard.unverified && reviewMode() !== "never")) {
     kind = "notice";
     message = unsure(tr);
   }
@@ -1468,6 +1474,8 @@ function doing({ action, text }) {
   if (action === "gmail_compose") return "Opening Gmail";
   if (action === "select_file") return "Selecting file";
   if (action === "close_tab") return "Closing browser tab";
+  if (action === "new_tab") return "Opening a browser tab";
+  if (action === "minimize_all") return "Minimizing app windows";
   if (action === "save_screenshot") return "Saving screenshot";
   if (action === "attach_file") return "Checking attachment";
   if (action === "focus") return tr("Switching to {name}", { name: text });
@@ -1516,6 +1524,10 @@ async function performDesktop(task) {
   shortcuts.reset();
   numbers.clear();
   if (task.kind === "clarify") return task.message;
+  if (task.kind === "new_tab" || task.kind === "minimize_all") {
+    acted = true;
+    return runBatch([{ action: task.kind, browser: task.browser }], true);
+  }
   if (task.kind === "scroll") {
     const step = { action: "scroll", dy: task.dy };
     const result = await act([step], true);
@@ -1646,6 +1658,13 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
         browserName(frontApp()?.id)
       )
         s = { action: "close_tab", text: "current", effect: s.effect };
+      if (
+        !localOnly &&
+        s.action === "press" &&
+        /^(?:primary|ctrl)\+t$/.test(s.text) &&
+        browserName(frontApp()?.id)
+      )
+        s = { action: "new_tab" };
       const a = s.action;
       if (a === "layout") {
         await check();
@@ -1663,12 +1682,69 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
           area: (n) => layoutArea(screen, n),
         });
       }
-      const tabWindow = a === "close_tab" && driver.active?.();
-      const browser = a === "close_tab" && browserName(frontApp()?.id);
-      if (
-        a === "close_tab" &&
-        (!browser || (s.browser && s.browser !== browser))
-      )
+      if (a === "minimize_all") {
+        status(doing(s));
+        const ensure = async () => {
+          await check();
+          if (driver.pressing?.()) throw Error("Paused · You took control");
+        };
+        if (mac) {
+          if (!systemPreferences.isTrustedAccessibilityClient(false))
+            throw Error("Allow Accessibility in Settings to minimize apps.");
+          return await require("./mac-layout").minimizeMacWindows(
+            desktop(),
+            ensure,
+          );
+        }
+        return await minimizeAll({ check: ensure });
+      }
+      let launched = false;
+      if (a === "new_tab") {
+        await check();
+        tabReader?.prepare();
+        const front = browserName(frontApp()?.id);
+        if (!front || (s.browser && front !== s.browser)) {
+          const supported = (win) =>
+            browserName(win.app) ||
+            (mac &&
+              {
+                "google chrome": "chrome",
+                "microsoft edge": "edge",
+                "brave browser": "brave",
+                firefox: "firefox",
+                safari: "safari",
+              }[win.app]);
+          const previous = (await desktop().fresh()).find(
+            (win) =>
+              supported(win) && (!s.browser || supported(win) === s.browser),
+          );
+          await check();
+          if (previous) {
+            if (!(await desktop().focus(previous)))
+              throw Error("Bring the browser to the front to open a tab.");
+          } else {
+            const target = s.browser || (mac ? "safari" : "chrome");
+            await openProgram(target === "safari" ? "browser" : target);
+            launched = true;
+            for (
+              let i = 0;
+              i < 35 && browserName(frontApp()?.id) !== target;
+              i++
+            ) {
+              await delay(150);
+              await check();
+            }
+            if (browserName(frontApp()?.id) !== target)
+              throw Error(
+                "I couldn't verify the requested browser. Open it and try again.",
+              );
+          }
+        }
+      }
+      const tabAction = a === "close_tab" || a === "new_tab";
+      const tabWindow = tabAction && driver.active?.();
+      const browser = tabAction && browserName(frontApp()?.id);
+      if (tabAction && (!browser || (s.browser && s.browser !== browser)))
         throw Error("Bring the requested browser window to the front.");
       const inspectNext = () => {
         if (index < steps.length - 1)
@@ -1781,7 +1857,7 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
         const feedback = await guard.after(s, index < steps.length - 1);
         if (feedback) result = [result, feedback].filter(Boolean).join(" ");
       };
-      if (a === "close_tab") {
+      if (tabAction) {
         const ensure = async () => {
           signal.throwIfAborted();
           const point = await check();
@@ -1790,13 +1866,16 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
             (tabWindow && driver.active() !== tabWindow)
           )
             throw Error("Browser focus changed. Stopped.");
+          if (driver.pressing?.()) throw Error("Paused · You took control");
           return point;
         };
         const access = mac ? platformAccess() : null;
+        const tabHome = last;
         try {
-          result = await closeTabs(s, {
+          const context = {
             reader: tabReader || {
-              read: (probe, header) => access.run("tabs", { probe, header }),
+              read: (probe, header) =>
+                access.run("tabs", { probe, header, signal }),
             },
             check: ensure,
             windowClosed: () => tabWindow && !driver.isWindow(tabWindow),
@@ -1821,9 +1900,30 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
               inputSent = true;
               driver.click(last, "left", 1);
             },
-          });
+          };
+          if (a === "new_tab") {
+            if (launched) {
+              await delay(220);
+              await ensure();
+              const first = await context.reader.read();
+              await ensure();
+              if (
+                first?.tabs?.length === 1 &&
+                first.tabs[0].selected &&
+                /^(?:new tab|नया टैब|start page|about:blank)$/iu.test(
+                  first.tabs[0].name,
+                )
+              )
+                return "New tab opened";
+            }
+            result = await openTab(context);
+          } else result = await closeTabs(s, context);
         } finally {
           access?.close();
+          if (config.smartMouse !== false && last !== tabHome) {
+            home = tabHome;
+            await putBack().catch(() => {});
+          }
         }
         rememberAction(result);
         inspectNext();
@@ -2541,7 +2641,7 @@ function connect(voiceSession = false) {
       languageInstructions(config.language),
       !linux &&
         Client === Gemini &&
-        "For requests to arrange apps side by side or in a grid, swap sides or undo a layout, call desktop once with a wait step. Jiwa handles the layout from the user's transcript.",
+        "For a new browser tab, minimizing all windows, arranging apps, swapping sides or undoing a layout, call desktop once with a wait step. Jiwa handles these requests from the user's transcript. Do not announce success before the desktop result. If the result is uncertain, say so and never repeat an uncertain click.",
       reviewMode() === "never" && handsFree,
       config.preferences,
     ]
@@ -2636,14 +2736,15 @@ function connect(voiceSession = false) {
       }
     },
     // After doing something, a few words are enough. An answer stays open.
-    done: (message) =>
+    done: (message, outcome) =>
       message.startsWith("Paused · ")
         ? stop(message)
         : finish(
             latin(tr(message)),
-            acted && message.length <= 48 && !/[\n?]/.test(message)
-              ? "done"
-              : "reply",
+            outcome ||
+              (acted && message.length <= 48 && !/[\n?]/.test(message)
+                ? "done"
+                : "reply"),
           ),
     missed: () => finish(tr("Didn’t catch that. Try again?"), "missed"),
     preview: () => visibility?.restore(),
@@ -3121,11 +3222,13 @@ async function run(input, after) {
     dropChain();
   }
   // Do the first part now when it is a command of its own, and the rest after.
-  const desktopIntent = !isWorkflow(input) && desktopRequest(input);
+  let desktopIntent = !isWorkflow(input) && desktopRequest(input);
   if (!desktopIntent && !isWorkflow(input)) {
     input = correctedLaunch(input, config.language);
     const [head, rest] = jiwa.splitCommand(input);
-    if (rest && local(head, config.language)) {
+    const firstTask = rest && desktopRequest(head);
+    if (rest && (firstTask || local(head, config.language))) {
+      desktopIntent = firstTask;
       input = head;
       chain.unshift(rest);
     }
@@ -3189,7 +3292,8 @@ async function run(input, after) {
       if (token === epoch)
         finish(
           message,
-          /[?]$/.test(message) || desktopIntent.kind === "clarify"
+          /[?]|^No visible|couldn't confirm/i.test(message) ||
+            desktopIntent.kind === "clarify"
             ? "note"
             : "done",
         );

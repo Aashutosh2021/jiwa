@@ -372,11 +372,16 @@ class Gemini {
     if (turn.rounds || typeof raw !== "string") return;
     raw = correctedLaunch(raw, this.language);
     turn.declined = declinedAction(raw);
+    turn.command =
+      /^(?:(?:please|jiwa|bhai|ab)[, ]+)*(?:open|click|press|close|switch|move|minimi[sz]e|maximi[sz]e|scroll|type|save|select|attach|send|arrange|launch|double[ -]click|right[ -]click)\s|(?:^|\s)(?:kholo|khol do|karo|kar do|kar de|खोलो|खोल दो|करो|कर दो|कर दे)[.!?।]*$/iu.test(
+        raw.trim(),
+      );
     // Replace a partial match when the next piece of speech arrives.
     // Only the user's transcript can choose a local desktop request.
     turn.desktop =
       !turn.declined && this.performDesktop && this.desktopRequest?.(raw);
     if (turn.desktop) {
+      if (turn.desktop.kind === "new_tab") this.prepareTabs?.();
       turn.launch = turn.builtin = turn.target = turn.afterLaunch = null;
       return;
     }
@@ -483,7 +488,15 @@ class Gemini {
     }
     if (turn.toolTurn && !turn.pending && (e.delta || e.audio?.length))
       turn.toolTurn = false;
-    if (this.streaming && e.audio?.length) {
+    // A spoken promise may arrive before any tool call. Never play it as
+    // feedback for an action we haven't dispatched or couldn't verify.
+    const holdReply =
+      turn.desktop ||
+      turn.pending ||
+      turn.unconfirmed ||
+      (!turn.rounds &&
+        (turn.launch || turn.builtin || turn.command || turn.declined));
+    if (!holdReply && this.streaming && e.audio?.length) {
       for (const chunk of e.audio) {
         if (isLoud(chunk)) turn.audible = true;
         this.playAudio?.(chunk);
@@ -492,9 +505,9 @@ class Gemini {
     }
     if (e.delta) {
       turn.reply += e.delta;
-      this.status(turn.reply);
+      if (!holdReply) this.status(turn.reply);
       // Audio playback can outlast the transcript by more than a second.
-      if (!turn.previewed && !turn.rounds && turn.reply.trim()) {
+      if (!holdReply && !turn.previewed && !turn.rounds && turn.reply.trim()) {
         turn.previewed = true;
         this.preview?.(turn.reply);
       }
@@ -509,6 +522,16 @@ class Gemini {
         return;
       }
       if (turn.pending) return;
+      // Google sometimes sends just a verbal reply. A completed, recognized
+      // local command can run without a model plan. Partial audio never can.
+      if (
+        turn.desktop &&
+        !turn.rounds &&
+        !turn.declined &&
+        this.streaming &&
+        turn.heard?.trim()
+      )
+        return this.localDesktop(turn, []);
       // A model sometimes ends the response with "VS Code is open".
       // Give it one fresh observation and the unfinished part, never replay
       // an action. A question from the model should reach the user as-is.
@@ -547,21 +570,34 @@ class Gemini {
       this.turn = null;
       clearTimeout(this.timer);
       const reply =
-        !asking && missingDesktop
-          ? "I didn't receive an action. Please repeat the command."
-          : !asking && missingWindow
-            ? "The window didn't change. Which app should I use?"
-            : !asking && missingLaunch
-              ? "I couldn't open the app. What is its exact name?"
-              : turn.remaining && !asking
-                ? "The app step finished, but the rest is not verified. What should I work on inside the app?"
-                : turn.reply.trim();
+        turn.declined && !turn.rounds
+          ? "No action taken."
+          : !asking && turn.unconfirmed
+            ? turn.unconfirmed
+            : !asking &&
+                !turn.rounds &&
+                turn.command &&
+                !unfinished &&
+                !turn.declined
+              ? "No desktop action was sent. Please repeat the command."
+              : !asking && missingDesktop
+                ? "I didn't receive an action. Please repeat the command."
+                : !asking && missingWindow
+                  ? "The window didn't change. Which app should I use?"
+                  : !asking && missingLaunch
+                    ? "I couldn't open the app. What is its exact name?"
+                    : turn.remaining && !asking
+                      ? "The app step finished, but the rest is not verified. What should I work on inside the app?"
+                      : turn.reply.trim();
       if (this.streaming && !turn.rounds && !reply && !turn.audible) {
         if (this.missed) this.missed();
         else this.done("Didn’t catch that. Try again?");
       } else
         this.done(
           reply || (turn.audible && !turn.rounds ? "Voice reply" : "Done"),
+          turn.unconfirmed || turn.declined || (!turn.rounds && turn.command)
+            ? "note"
+            : undefined,
         );
       this.renewIfIdle();
     }
@@ -590,6 +626,56 @@ class Gemini {
     }
     for (const message of this.wire.results(results, null, !spoken))
       this.send(message);
+  }
+  async localDesktop(turn, calls) {
+    if (
+      this.turn !== turn ||
+      turn.pending ||
+      turn.rounds ||
+      turn.controller.signal.aborted
+    )
+      return;
+    turn.pending = new Set(calls.map((c) => c.id));
+    turn.toolTurn = this.direct;
+    turn.rounds += Math.max(1, calls.length);
+    for (const id of turn.pending) this.seen.add(id);
+    this.deadline(turn);
+    let output;
+    let failed = false;
+    try {
+      if (
+        turn.desktop.kind === "target" &&
+        turn.foreground &&
+        this.activeTarget?.("active") !== turn.foreground
+      )
+        throw Error("The active window changed. Which window should I use?");
+      output = await this.performDesktop(turn.desktop);
+      if (!output) throw Error("I couldn't verify that action.");
+    } catch (error) {
+      failed = true;
+      output = error.message || "Could not complete that request.";
+    }
+    if (this.turn !== turn) return;
+    const verified =
+      !failed &&
+      !/[?]|couldn't|could not|no visible|^paused|^cancelled|^name a different/i.test(
+        output,
+      );
+    if (calls.length)
+      this.finishTools(
+        calls.map((c, i) => ({
+          id: c.id,
+          name: c.name,
+          response: { output: i ? "Handled by the first action." : output },
+        })),
+        verified && this.streaming && !turn.audible && this.liveFeedback?.(),
+      );
+    else if (verified && this.streaming) this.acknowledge?.();
+    this.turn = null;
+    turn.controller.abort();
+    clearTimeout(this.timer);
+    this.done(output, verified ? "done" : "note");
+    this.renewIfIdle();
   }
   async execute(turn, calls) {
     // Replayed packets can contain both a completed call and a new one.
@@ -656,33 +742,7 @@ class Gemini {
       return decline(
         "Part of this request already ran. Check the result before continuing.",
       );
-    if (turn.desktop) {
-      turn.pending = ids;
-      turn.toolTurn = this.direct;
-      turn.rounds += calls.length;
-      for (const id of ids) this.seen.add(id);
-      let output;
-      try {
-        output = await this.performDesktop(turn.desktop);
-      } catch (error) {
-        output = error.message || "Could not complete that request.";
-      }
-      if (this.turn !== turn) return;
-      this.finishTools(
-        calls.map((c, i) => ({
-          id: c.id,
-          name: c.name,
-          response: { output: i ? "Handled by the first action." : output },
-        })),
-        this.streaming && !turn.audible && this.liveFeedback?.(),
-      );
-      this.turn = null;
-      turn.controller.abort();
-      clearTimeout(this.timer);
-      this.done(output);
-      this.renewIfIdle();
-      return;
-    }
+    if (turn.desktop) return this.localDesktop(turn, calls);
     const proposed = (c) => {
       // The exact user-named app is authoritative. An early click, Win+R,
       // or an invalid app alias must not reach the pre-launch desktop.
@@ -883,6 +943,29 @@ class Gemini {
         }
         const missed =
           typeof output === "string" && output.includes(missedClick);
+        if (
+          !skip &&
+          input.some(
+            (step) => !["wait", "label", "box", "line"].includes(step.action),
+          )
+        ) {
+          turn.attempted = true;
+          turn.unconfirmed =
+            missed ||
+            failed ||
+            /No visible change|Nothing was sent|could not be confirmed|typing stopped|key was not sent/i.test(
+              output || "",
+            )
+              ? "I couldn't confirm that action. Check the screen before trying again."
+              : null;
+        } else if (
+          !turn.attempted &&
+          turn.command &&
+          input.every((step) => step.action === "wait")
+        ) {
+          turn.unconfirmed =
+            "No desktop action was sent. Please repeat the command.";
+        }
         // A moved button can have the same label on the refreshed screen.
         // Only a single unsent click can be reissued, never a partial batch.
         if (
@@ -925,6 +1008,7 @@ class Gemini {
       // request while an optional spoken acknowledgement is generated.
       if (single) {
         const spoken =
+          !turn.unconfirmed &&
           this.streaming &&
           this.liveFeedback?.() &&
           !turn.audible &&
@@ -935,8 +1019,13 @@ class Gemini {
         turn.controller.abort();
         clearTimeout(this.timer);
         const output = results[0].response.output;
-        if (failedStep.test(output)) {
-          this.done(output.split(" Look at the new screenshot")[0]);
+        if (failedStep.test(output) || turn.unconfirmed) {
+          this.done(
+            failedStep.test(output)
+              ? output.split(" Look at the new screenshot")[0]
+              : turn.unconfirmed,
+            "note",
+          );
           this.renewIfIdle();
           return;
         }

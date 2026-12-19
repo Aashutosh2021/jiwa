@@ -297,6 +297,7 @@ function createAdapter(lib) {
             : "";
         const queue = [win];
         const items = [];
+        let newTab = null;
         const center = (el, verify) => {
           const [pos, size, hidden, enabled] = read(
             el,
@@ -317,6 +318,15 @@ function createAdapter(lib) {
           const group = node !== win && roleOf(node) === "AXTabGroup";
           for (const el of childrenOf(node)) {
             const role = roleOf(el);
+            if (tabRequest.probe === "new-tab" && role === "AXButton") {
+              const [desc, title] = read(el, "AXDescription", "AXTitle");
+              if (
+                /^(?:new tab|open (?:a )?new tab|नया टैब(?: खोलें)?)$/iu.test(
+                  string(desc) || string(title),
+                )
+              )
+                newTab = center(el, true);
+            }
             if (
               ["AXGroup", "AXToolbar", "AXTabGroup", "AXSplitGroup"].includes(
                 role,
@@ -370,14 +380,14 @@ function createAdapter(lib) {
             }
             items.push({ el, control: row });
           }
-          if (items.length) break;
+          if (items.length && (tabRequest.probe !== "new-tab" || newTab)) break;
         }
         if (!stillFocused()) return null;
         const id = current ? saved.id : randomUUID();
         dispose();
         saved = { owner, id, win: retain(win), items };
         for (const item of items) retain(item.el);
-        return { window: id, tabs: items.map((item) => item.control) };
+        return { window: id, tabs: items.map((item) => item.control), newTab };
       }
       if (!reading) {
         if (!current || saved.used || target?.window !== saved.id) return false;

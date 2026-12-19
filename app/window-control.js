@@ -184,6 +184,8 @@ function windowsBackend() {
   const top = user.func("void *GetTopWindow(void *)");
   const next = user.func("void *GetWindow(void *, uint32_t)");
   const visible = user.func("int IsWindowVisible(void *)");
+  const titleLength = user.func("int GetWindowTextLengthW(void *)");
+  const windowLong = user.func("int GetWindowLongW(void *, int)");
   const enabled = user.func("int IsWindowEnabled(void *)");
   const owner = user.func(
     "uint32_t GetWindowThreadProcessId(void *, _Out_ uint32_t *)",
@@ -389,6 +391,41 @@ function windowsBackend() {
     };
   }
   return (app, op, area) => {
+    if (op === "minimize_all") {
+      const scope = area;
+      const seen = new Set(),
+        views = [];
+      for (
+        let h = top(null);
+        h && !seen.has(h) && seen.size < 4096;
+        h = next(h, 2)
+      ) {
+        seen.add(h);
+        if (scope && !scope.has(h)) continue;
+        const owner = pid(h);
+        if (
+          !owner ||
+          owner === process.pid ||
+          !visible(h) ||
+          iconic(h) ||
+          !titleLength(h) ||
+          windowLong(h, -20) & 0x80 ||
+          !matches(h, "active")
+        )
+          continue;
+        const handle = h;
+        views.push({
+          id: handle,
+          minimize: () =>
+            pid(handle) === owner &&
+            !iconic(handle) &&
+            matches(handle, "active") &&
+            show(handle, 6),
+          minimized: () => pid(handle) === owner && !!iconic(handle),
+        });
+      }
+      return views;
+    }
     if (op === "group")
       return matchingWindows(app).map((h) => {
         const owner = pid(h);
@@ -481,6 +518,36 @@ function windowsBackend() {
   };
 }
 let windows;
+function visibleWindows(scope) {
+  return (windows ??= windowsBackend())(null, "minimize_all", scope);
+}
+async function minimizeAll({ list = visibleWindows, check, delay = wait }) {
+  await check();
+  const views = await list();
+  if (!views.length) return "No visible app windows to minimize.";
+  // Freeze the set before changing focus. Never minimize a new window that
+  // appeared halfway through this command or toggle a minimized one back.
+  for (const win of views) {
+    await check();
+    await win.minimize();
+  }
+  let count = 0;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    await delay(65);
+    await check();
+    count = views.filter((w) => w.minimized()).length;
+    if (count === views.length) break;
+  }
+  if (count !== views.length)
+    throw Error(
+      "Minimized " +
+        count +
+        " of " +
+        views.length +
+        " windows. Check the remaining windows.",
+    );
+  return "Minimized " + count + (count === 1 ? " window" : " windows");
+}
 async function layoutWindow(name, platform = process.platform, group = false) {
   if (platform === "darwin") {
     const app = apps[name]?.[1] || { notes: "Notes", browser: "Safari" }[name];
@@ -542,6 +609,8 @@ function planWindow(app, op, area, platform = process.platform) {
   };
 }
 module.exports = {
+  minimizeAll,
+  visibleWindows,
   layoutWindow,
   windowTarget,
   dragToEdge,
