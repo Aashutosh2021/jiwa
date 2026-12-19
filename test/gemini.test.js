@@ -1636,3 +1636,50 @@ test("Gemini respects a negated launch and uses the final explicitly corrected a
     else assert.deepEqual(actions, []);
   }
 });
+
+test("live voice dispatches the final local layout once and ignores suggested clicks", async (t) => {
+  const local = [];
+  const { bot, answers, actions, errors } = setup(t, "gemini", {
+    desktopRequest: (text) =>
+      require("../app/desktop-voice").desktopRequest(text, "win32"),
+    performDesktop: async (task) => {
+      local.push(task);
+      return "2 windows arranged";
+    },
+  });
+  await start(bot);
+  bot.streaming = true;
+  bot.screen.previous = blue;
+  await bot.receive({ spoken: true, transcript: "Open Chrome" });
+  await bot.receive({ transcript: " and Notepad side by side" });
+  assert.deepEqual(local, []);
+  const calls = [
+    call,
+    { ...call, id: "two", args: { steps: [{ action: "click", x: 1, y: 1 }] } },
+  ];
+  await bot.receive({ calls });
+  await bot.receive({ calls });
+  assert.equal(local.length, 1);
+  assert.deepEqual(local[0].apps, ["chrome", "notepad"]);
+  assert.deepEqual(actions, []);
+  assert.deepEqual(answers, ["2 windows arranged"]);
+  assert.deepEqual(errors, []);
+});
+test("live layout corrections and negation supersede partial speech", async (t) => {
+  const { bot, actions, answers } = setup(t, "gemini", {
+    desktopRequest: (text) =>
+      require("../app/desktop-voice").desktopRequest(text, "win32"),
+    performDesktop: () => assert.fail("Cancelled layout"),
+  });
+  await start(bot);
+  bot.streaming = true;
+  bot.screen.previous = blue;
+  await bot.receive({
+    spoken: true,
+    transcript: "Chrome aur Paint side by side",
+  });
+  await bot.receive({ transcript: " mat lagao" });
+  await bot.receive({ calls: [call] });
+  assert.deepEqual(answers, ["No action taken."]);
+  assert.deepEqual(actions, []);
+});

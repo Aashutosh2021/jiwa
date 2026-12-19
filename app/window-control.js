@@ -212,6 +212,8 @@ function windowsBackend() {
   const iconic = user.func("int IsIconic(void *)");
   const zoomed = user.func("int IsZoomed(void *)");
   const rect = user.func("int GetWindowRect(void *, void *)");
+  const snapshot = user.func("int GetWindowPlacement(void *, void *)");
+  const reset = user.func("int SetWindowPlacement(void *, void *)");
   const place = user.func(
     "int SetWindowPos(void *, void *, int, int, int, int, uint32_t)",
   );
@@ -323,11 +325,7 @@ function windowsBackend() {
       "win32",
     );
   }
-  function select(app) {
-    const foreground = active();
-    if (matches(foreground, app)) return foreground;
-    if (app === "active")
-      throw Error("Bring the window you want to move to the front.");
+  function matchingWindows(app) {
     const found = [],
       seen = new Set();
     for (
@@ -338,12 +336,71 @@ function windowsBackend() {
       seen.add(h);
       if (matches(h, app)) found.push(h);
     }
-    return choose(found, active());
+    return found;
+  }
+  function select(app) {
+    const foreground = active();
+    if (matches(foreground, app)) return foreground;
+    if (app === "active")
+      throw Error("Bring the window you want to move to the front.");
+    return choose(matchingWindows(app), active());
+  }
+  function layoutEntry(h, same) {
+    function verify() {
+      if (!same())
+        throw Error("A layout window changed. Arrange the apps again.");
+    }
+    function save() {
+      verify();
+      const state = Buffer.alloc(44);
+      state.writeUInt32LE(state.length);
+      if (!snapshot(h, state))
+        throw Error("Could not read the window position.");
+      return state;
+    }
+    return {
+      id: h,
+      save,
+      async move(box, check) {
+        verify();
+        if (iconic(h) || zoomed(h)) {
+          show(h, 9);
+          await wait(240);
+          await check();
+          verify();
+        }
+        if (!place(h, null, box.x, box.y, box.width, box.height, 0x0010))
+          throw Error("Windows could not move the window.");
+        await wait(70);
+        verify();
+        return read(h);
+      },
+      async restore(state) {
+        verify();
+        if (!reset(h, state)) throw Error("Could not restore the window.");
+        await wait(90);
+        const current = save();
+        if (
+          current.readUInt32LE(8) !== state.readUInt32LE(8) ||
+          !atPlacement(bounds(current, 28), bounds(state, 28))
+        )
+          throw Error("Could not verify the restored window.");
+      },
+    };
   }
   return (app, op, area) => {
+    if (op === "group")
+      return matchingWindows(app).map((h) => {
+        const owner = pid(h);
+        return layoutEntry(
+          h,
+          () => owner && pid(h) === owner && matches(h, app),
+        );
+      });
     const h = select(app),
       boundPid = pid(h);
     const same = () => boundPid && pid(h) === boundPid && matches(h, app);
+    if (op === "layout") return layoutEntry(h, same);
     const foreground = () => active() === h && same();
     return async (check, move) => {
       await check();
@@ -424,6 +481,25 @@ function windowsBackend() {
   };
 }
 let windows;
+async function layoutWindow(name, platform = process.platform, group = false) {
+  if (platform === "darwin") {
+    const app = apps[name]?.[1] || { notes: "Notes", browser: "Safari" }[name];
+    if (app) return require("./mac-layout").macLayout(app, undefined, group);
+  }
+  if (
+    platform === "win32" &&
+    name !== "active" &&
+    windowTarget(name, platform)
+  ) {
+    try {
+      return (windows ??= windowsBackend())(name, group ? "group" : "layout");
+    } catch (error) {
+      if (error.message === "No matching window is open.") return null;
+      throw error;
+    }
+  }
+  throw Error("Choose a supported desktop app.");
+}
 function planWindow(app, op, area, platform = process.platform) {
   app = windowTarget(app, platform);
   if (!app || !operations.includes(op))
@@ -466,6 +542,7 @@ function planWindow(app, op, area, platform = process.platform) {
   };
 }
 module.exports = {
+  layoutWindow,
   windowTarget,
   dragToEdge,
   atPlacement,

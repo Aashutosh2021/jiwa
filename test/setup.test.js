@@ -307,3 +307,37 @@ test("the ChatGPT connector arrives with its tool helper or not at all", async (
   await assert.rejects(extractAll(archive, files), { kind: "changed" });
   assert.deepEqual(fs.readdirSync(dir), ["connector.tgz"]);
 });
+
+test("Mac Control+Space toggles the bar alongside a saved custom shortcut", async () => {
+  const keys = keyboard();
+  let visible = false;
+  const hotkey = new Hotkey(keys, () => (visible = !visible), {
+    platform: "darwin",
+    run: apple({}),
+  });
+  assert.equal(await hotkey.start("Alt+J"), "Alt+J");
+  keys.held.get("Control+Space")();
+  assert.ok(visible);
+  keys.held.get("Alt+J")();
+  assert.ok(!visible);
+  hotkey.pause();
+  assert.equal(keys.held.size, 0);
+  hotkey.resume();
+  assert.equal(keys.held.size, 2);
+  assert.deepEqual(await hotkey.change("Control+Space"), {
+    value: "Control+Space",
+  });
+  assert.equal(keys.held.size, 1);
+  assert.equal(hotkey.extra, null);
+});
+test("Mac never promises a Control+Space shortcut reserved for input switching", async () => {
+  const keys = keyboard();
+  const run = apple({
+    60: { enabled: true, value: { parameters: [32, 49, 1 << 18] } },
+  });
+  const hotkey = new Hotkey(keys, () => {}, { platform: "darwin", run });
+  assert.equal(await hotkey.start("Control+Space"), "Alt+Space");
+  assert.equal(hotkey.lost, true);
+  assert.equal(hotkey.extra, null);
+  assert.equal(keys.held.has("Control+Space"), false);
+});

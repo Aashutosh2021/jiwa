@@ -73,6 +73,8 @@ function desktop(platform, reviewMode) {
       guard.delay = async () => {};
       return {
         act,
+        performDesktop,
+        smartMouse(value){config.smartMouse=value;},
         runBatch,
         localClick() {
           hub = { notify() {} };
@@ -380,4 +382,62 @@ test("an uncertain native click cannot be resent after a failed acknowledgement"
   assert.match(await desk.act([click]), /already tried/);
   assert.equal(clicks, 1);
   assert.deepEqual(desk.keys, []);
+});
+
+test("smart pointer delivers one named click then returns to its starting point", async () => {
+  const desk = movingButton();
+  desk.position = 790;
+  const moves = [];
+  const move = desk.driver.move;
+  desk.driver.move = (p) => {
+    moves.push(p.x);
+    move(p);
+  };
+  const result = await desk.performDesktop({
+    kind: "target",
+    gesture: "click",
+    label: "connect",
+  });
+  assert.equal(result, "Done");
+  assert.deepEqual(desk.clicks, [[790, "left"]]);
+  assert.deepEqual(moves, [790, 500]);
+  assert.equal(desk.x, 500);
+});
+test("smart pointer leaves manual movement, held buttons and user preferences alone", async () => {
+  for (const mode of ["takeover", "drag", "off", "ambiguous", "stop"]) {
+    const desk = movingButton();
+    desk.position = 780;
+    if (mode === "off") desk.smartMouse(false);
+    if (mode === "drag") desk.driver.pressing = () => true;
+    if (mode === "ambiguous") desk.duplicate = true;
+    const click = desk.driver.click;
+    desk.driver.click = (...args) => {
+      click(...args);
+      if (mode === "takeover") desk.x = 244;
+      if (mode === "stop") desk.cancel();
+    };
+    const go = () =>
+      desk.performDesktop({
+        kind: "target",
+        gesture: "right_click",
+        label: "connect",
+      });
+    if (mode === "drag" || mode === "stop")
+      await assert.rejects(go(), /control|Cancelled|abort/i);
+    else await go();
+    assert.deepEqual(
+      desk.clicks,
+      ["drag", "ambiguous"].includes(mode) ? [] : [[780, "right"]],
+      mode,
+    );
+    assert.equal(
+      desk.x,
+      mode === "takeover"
+        ? 244
+        : ["drag", "ambiguous"].includes(mode)
+          ? 500
+          : 780,
+      mode,
+    );
+  }
 });

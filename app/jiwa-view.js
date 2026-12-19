@@ -109,8 +109,17 @@ function paint(d) {
   $("routine").checked = d.review === "never";
   $("routine").disabled = !!d.active;
   $("spaceCard").hidden = !d.spaceSupported;
+  $("macBarHint").hidden = d.macBarShortcut === undefined;
+  if (d.macBarShortcut !== undefined)
+    $("macBarHint").textContent = d.macBarShortcut
+      ? "Control + Space (⌃ Space) shows or hides the floating bar. Double Space works separately."
+      : "Control + Space is busy. Check Keyboard Shortcuts → Input Sources in macOS, then restart Jiwa. " +
+        (d.shortcut
+          ? "Current shortcut · " + d.shortcut
+          : "Use Floating bar in the sidebar.");
   $("desktopCard").hidden = d.provider === "minicpm";
-  for (const id of ["spaceShortcuts", "shareDesktop"]) {
+  $("pointerCard").hidden = d.smartMouse === undefined;
+  for (const id of ["spaceShortcuts", "shareDesktop", "smartMouse"]) {
     $(id).disabled = !!d.active;
     $(id).checked = !!d[id];
   }
@@ -373,7 +382,7 @@ $("mode").onchange = () => {
 $("sound").onchange = () => action("sound", $("sound").checked);
 mode();
 $("speak").onchange = () => action("speak", $("speak").checked);
-for (const id of ["spaceShortcuts", "shareDesktop"])
+for (const id of ["spaceShortcuts", "shareDesktop", "smartMouse"])
   $(id).onchange = async () => {
     if (!(await action(id, $(id).checked))) $(id).checked = !!current[id];
   };

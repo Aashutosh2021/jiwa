@@ -29,12 +29,15 @@ app
       provider: "local",
       wake: "off",
       windows: true,
+      smartMouse: true,
+      spaceSupported: true,
       update: { phase: "idle" },
     };
     const calls = [];
     ipcMain.handle("jiwa:action", (_, op, data) => {
       calls.push([op, data]);
       if (op === "analytics") d.analyticsEnabled = data;
+      if (op === "smartMouse") d.smartMouse = data;
       if (op === "routine") d.review = data ? "never" : "all";
       if (op === "chooseFile") d.taskFile = "test.png";
       if (op === "forgetFile") d.taskFile = null;
@@ -72,6 +75,27 @@ app
       await run('document.getElementById("upgrade").click()');
     }
     assert.deepEqual(calls.at(-1), ["install", "0.6.0"]);
+    await run('document.querySelector("nav [data-tab=voice]").click()');
+    assert.ok(
+      await run(
+        '!document.querySelector("#pointerCard").hidden && document.querySelector("#smartMouse").checked',
+      ),
+    );
+    for (const enabled of [false, true]) {
+      d.macBarShortcut = enabled;
+      await run('document.querySelector("#smartMouse").click()');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.deepEqual(calls.at(-1), ["smartMouse", enabled]);
+      assert.equal(
+        await run('document.querySelector("#smartMouse").checked'),
+        enabled,
+      );
+      assert.match(
+        await run('document.querySelector("#macBarHint").textContent'),
+        enabled ? /shows or hides/ : /Input Sources/,
+      );
+    }
+    console.log("Smart mouse and Mac shortcut status passed");
     await run('document.querySelector("nav [data-tab=models]").click()');
     for (const id of ["routine", "chooseFile", "forgetFile"]) {
       await run('document.getElementById("' + id + '").click()');

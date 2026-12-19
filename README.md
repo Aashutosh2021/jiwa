@@ -27,6 +27,15 @@ Control your desktop in **Hindi, English or Hinglish**. Ask Jiwa to open an app,
 
 All versions are on the [Releases page](https://github.com/AryaBandhu/jiwa/releases).
 
+### Trying v0.7.0
+
+Use the [0.7.0 command guide](releases/v0.7.0.md) with a 0.7.0 build. The download links above follow the latest published release.
+
+- **Smart mouse** previews a click and returns the pointer to its starting position when you leave the mouse alone. Turn it off under **Voice** to keep the pointer at the target.
+- **Voice follow-ups** understand “thoda aur” after scrolling and “dono ko side by side laga do” after opening two apps.
+- **Window layouts** arrange two to four windows. Try “Chrome and Notepad side by side”, “tile Chrome windows”, “swap sides” or “undo last layout”.
+- On **Mac**, **Control + Space** shows or hides the floating bar. Check **Voice** for shortcut conflicts. Optional double Space still controls the voice session.
+
 ### Updates in v0.6.2
 
 - The floating bar appears when you open Jiwa. Its shortcut hint fades after two seconds. Use the **Floating bar** switch in the sidebar or the shortcut shown on Home to show or hide the bar.
@@ -49,9 +58,9 @@ The Windows build is unsigned and the Mac build is not notarized. Check the sour
 - 🎙️ **Hands-free voice.** Say **"Hey Jiwa"**, **"Hello Jiwa"** or **"Okay Jiwa"**. A soft chime tells you it's listening. Then just talk.
 - 🇮🇳 **Hindi, English, Hinglish.** *"YouTube kholo aur lofi music search karo"* works as well as *"Open YouTube and search lofi music"*. Pick **Hinglish** under Settings → Language and replies come back in Hinglish.
 - 👀 **Sees your screen.** Jiwa looks at what's on screen and finds the right button, link or search box by name.
-- 🖱️ **Clicks like a human.** The pointer moves on a natural curve and lands in the middle of the control. If the page changes or a click does nothing, Jiwa looks again and tries another way.
+- 🖱️ **Named clicks.** Ask for a visible control by name. Jiwa checks the target before clicking and can look again if it moves.
 - 🙌 **Hands-free by default.** Jiwa never stops to ask for approval: it opens, clicks, types, closes windows and presses shortcuts like Win + D as soon as you ask. If a click misses or something goes wrong, it looks at the screen again and fixes it itself. Press **Esc** or **Stop** to interrupt Jiwa. To review actions instead, use **Connections → Approvals**.
-- 🧩 **Floating bar.** **Ctrl + Space** is the default Windows shortcut. Home shows your active shortcut. Hover over the bar and click **×** to hide it.
+- 🧩 **Floating bar.** **Ctrl + Space** is the default shortcut on Windows and Mac. Home shows your active shortcut. Hover over the bar and click **×** to hide it.
 
 ## Getting started
 

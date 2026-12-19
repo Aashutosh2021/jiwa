@@ -76,6 +76,7 @@ function quartz() {
   );
   // State 1 is the keyboard itself, so keys Jiwa sends never count here.
   const keyState = lib.func("bool CGEventSourceKeyState(int, uint16_t)");
+  const buttonState = lib.func("bool CGEventSourceButtonState(int, uint32_t)");
   const pressCount = lib.func(
     "uint32_t CGEventSourceCounterForEventType(int, uint32_t)",
   );
@@ -88,6 +89,7 @@ function quartz() {
   };
   return {
     typing: () => idle(1, 10) < 0.032,
+    pressing: () => [0, 1, 2, 3, 4].some((button) => buttonState(1, button)),
     spaceKey: () => ({
       pressed: keyState(1, keys.space[0]),
       count: pressCount(1, 10),
@@ -172,6 +174,7 @@ function windows() {
     isWindow: lib.func("int IsWindow(void *)"),
     focus,
     typing: () => windowsTyping(held),
+    pressing: () => [1, 2, 4, 5, 6].some((button) => held(button) < 0),
     spaceKey: windowsSpaceKey(held),
     enterHeld: () => held(13) < 0,
     waitForApprovalRelease: (options) => waitForApprovalRelease(held, options),

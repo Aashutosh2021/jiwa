@@ -91,6 +91,36 @@ require("../app/main");
     assert.ok(!floating.isVisible(), "Background login must stay quiet");
   if (checkBar && !login)
     await require("./check-floating-bar")(dashboard, floating, toggle);
+  if (checkBar && !login) {
+    // Exercise the renderer without moving the user's mouse or clicking anything.
+    const view = windows().find(
+      (win) => page(win) === "overlay.html",
+    ).webContents;
+    const inspect = (code) => view.executeJavaScript(code);
+    const reduce = await inspect(
+      "matchMedia('(prefers-reduced-motion: reduce)').matches",
+    );
+    view.send("mark", {
+      action: "pointer",
+      path: [
+        { x: 40, y: 40 },
+        { x: 300, y: 100 },
+      ],
+      duration: 180,
+    });
+    await wait(80);
+    assert.equal(
+      await inspect("!!document.querySelector('.mark.pointer svg')"),
+      !reduce,
+    );
+    view.send("clear");
+    await wait(50);
+    assert.equal(
+      await inspect("document.querySelectorAll('.mark.pointer').length"),
+      0,
+    );
+    console.log("Smart pointer preview and cleanup passed");
+  }
   if (login) assert.ok(dashboard.isMinimized(), "Login must stay minimized");
   else {
     assert.ok(dashboard.isVisible());

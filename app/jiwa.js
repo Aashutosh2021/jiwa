@@ -502,6 +502,7 @@ function start(adapter) {
   let lastSite,
     expires = 0;
   async function web(text, chained = false) {
+    if (require("./desktop-voice").desktopRequest(text)) return false;
     const dest = search(text, Date.now() < expires ? lastSite : undefined);
     if (!dest) return false;
     if (openingPage || adapter.state().active) {
@@ -561,6 +562,7 @@ function start(adapter) {
         "forgetFile",
         "routine",
         "spaceShortcuts",
+        "smartMouse",
         "shareDesktop",
         "chatAudio",
       ].includes(op)

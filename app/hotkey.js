@@ -90,12 +90,13 @@ async function conflict(value, platform = process.platform, run) {
 }
 
 const standards = ["Control+Space", "Alt+Space", "Control+Alt+Space"];
-// Holds the one shortcut that opens Opensky from any app.
+// On Mac, keep Control+Space alongside a custom shortcut when the OS allows it.
 class Hotkey {
   constructor(globalShortcut, toggle, { platform, run } = {}) {
     Object.assign(this, { globalShortcut, toggle, platform, run });
     this.platform ??= process.platform;
     this.current = null;
+    this.extra = null;
   }
   register(value) {
     try {
@@ -107,10 +108,10 @@ class Hotkey {
   async start(saved) {
     const wanted = parse(saved, this.platform) ? [saved] : [];
     for (const value of [...new Set([...wanted, ...standards])]) {
-      if (value !== saved && (await conflict(value, this.platform, this.run)))
-        continue;
+      if (await conflict(value, this.platform, this.run)) continue;
       if (this.register(value)) {
         this.current = value;
+        await this.macShortcut();
         // Say so when the keys they picked stopped being available.
         this.lost = !!wanted.length && value !== saved;
         return value;
@@ -118,13 +119,25 @@ class Hotkey {
     }
     return null;
   }
+  async macShortcut() {
+    this.extra = null;
+    if (this.platform !== "darwin" || this.current === "Control+Space") return;
+    if (
+      !(await conflict("Control+Space", this.platform, this.run)) &&
+      this.register("Control+Space")
+    )
+      this.extra = "Control+Space";
+  }
   // While someone presses new keys, the old ones must not hide the window.
   pause() {
     if (this.current) this.globalShortcut.unregister(this.current);
+    if (this.extra) this.globalShortcut.unregister(this.extra);
   }
   resume() {
     if (this.current && !this.globalShortcut.isRegistered(this.current))
       this.register(this.current);
+    if (this.extra && !this.globalShortcut.isRegistered(this.extra))
+      this.register(this.extra);
   }
   async change(value) {
     if (!parse(value, this.platform)) {
@@ -138,6 +151,7 @@ class Hotkey {
       return { error: "taken", owner };
     }
     this.current = value;
+    await this.macShortcut();
     this.lost = false;
     return { value };
   }

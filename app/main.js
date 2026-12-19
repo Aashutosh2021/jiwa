@@ -133,7 +133,15 @@ const journal = new Journal();
 function rememberAction(text) {
   if (config.shareDesktop === true) journal.add(text);
 }
-const { operations, planWindow } = require("./window-control");
+const {
+  operations,
+  planWindow,
+  layoutWindow,
+  apps: windowApps,
+} = require("./window-control");
+const { Layouts, layoutArea } = require("./layout");
+const { desktopRequest } = require("./desktop-voice");
+const layouts = new Layouts();
 const { TaskFiles, windowsChooser, gmailURL } = require("./task-files");
 const taskFiles = new TaskFiles((name) => app.getPath(name));
 const { Numbers, numberCommand } = require("./controls/numbers");
@@ -875,6 +883,7 @@ handle("shortcut", async (action, value) => {
     if (result.value) {
       shortcut = result.value;
       write({ ...config, shortcut });
+      hub?.notify("sync");
       refreshSettings();
     }
     return result.error ? { ...result, keys: labels(value) } : result;
@@ -1432,7 +1441,10 @@ async function openProgram(name) {
     !Object.hasOwn(programs, name)
   )
     return openWindowsApp(name);
-  const target = programs[name][mac ? 0 : 1];
+  const target = mac
+    ? programs[name]?.[0] || windowApps[name]?.[1]
+    : programs[name]?.[1];
+  if (!target) throw Error("Could not open that app.");
   if (mac) await promisify(execFile)("/usr/bin/open", ["-a", target]);
   else if (target.endsWith(".exe"))
     await new Promise((resolve, reject) => {
@@ -1450,6 +1462,7 @@ async function openProgram(name) {
 }
 // What the bar says while something happens. Never the words being typed.
 function doing({ action, text }) {
+  if (action === "layout") return "Arranging windows";
   if (operations.includes(action))
     return action.replace("_", " ") + " · " + text;
   if (action === "gmail_compose") return "Opening Gmail";
@@ -1492,6 +1505,48 @@ function progress(text) {
   ui("answering", text);
 }
 let executing;
+function spokenDesktop(text) {
+  const direct = desktopRequest(text);
+  if (direct) return direct;
+  const step = shortcuts.peek(text, config.language);
+  if (step?.action === "scroll") return { kind: "scroll", dy: step.dy };
+}
+async function performDesktop(task) {
+  const token = epoch;
+  shortcuts.reset();
+  numbers.clear();
+  if (task.kind === "clarify") return task.message;
+  if (task.kind === "scroll") {
+    const step = { action: "scroll", dy: task.dy };
+    const result = await act([step], true);
+    if (token === epoch) shortcuts.completed(step);
+    return result || tr("Done");
+  }
+  if (task.kind === "target") {
+    // Resolve a unique accessible name locally. Never fall back to a blind
+    // click at the old cursor position when that name is missing.
+    const step = { action: task.gesture, target: task.label };
+    validate([step]);
+    if (!step.target) throw Error("Name the control to click.");
+    acted = true;
+    try {
+      await runBatch([step], false, async (item, check) => {
+        const frame = await guard.read();
+        await check();
+        await guard.observe(frame);
+        return item;
+      });
+      return guard.unverified
+        ? "Click sent. I couldn't confirm a visible change."
+        : tr("Done");
+    } catch (error) {
+      if (stoppedByPerson(error)) throw error;
+      return "I couldn't verify that control. Which button should I use?";
+    }
+  }
+  acted = true;
+  return runBatch([{ action: "layout", task }], true);
+}
 async function act(steps, localOnly = false, expectedWindow) {
   validate(steps);
   if (!steps.every((s) => ["label", "line", "box", "wait"].includes(s.action)))
@@ -1554,6 +1609,25 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
     const retargeted = !!retryClick;
     retryClick = null;
     let inputSent = false;
+    let home;
+    const putBack = async () => {
+      if (!home) return;
+      const origin = home;
+      home = null;
+      const point = await cursor();
+      // Never pull the cursor back after a takeover, drag, Stop or new turn.
+      if (
+        token !== epoch ||
+        signal.aborted ||
+        driver.pressing?.() ||
+        driver.typing() ||
+        point.x !== last.x ||
+        point.y !== last.y
+      )
+        return;
+      await driver.move(mac ? origin : screen.dipToScreenPoint(origin));
+      last = origin;
+    };
     try {
       stepNote(
         doing(step) + (step.target ? " · " + step.target.slice(0, 40) : ""),
@@ -1573,6 +1647,22 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
       )
         s = { action: "close_tab", text: "current", effect: s.effect };
       const a = s.action;
+      if (a === "layout") {
+        await check();
+        if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
+          throw Error("Allow Accessibility in Settings to arrange apps.");
+        status(doing(s));
+        return await layouts.run(s.task, {
+          check: async () => {
+            await check();
+            if (driver.pressing?.()) throw Error("Paused · You took control");
+          },
+          find: layoutWindow,
+          group: (name) => layoutWindow(name, process.platform, true),
+          open: openProgram,
+          area: (n) => layoutArea(screen, n),
+        });
+      }
       const tabWindow = a === "close_tab" && driver.active?.();
       const browser = a === "close_tab" && browserName(frontApp()?.id);
       if (
@@ -1898,6 +1988,7 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
             "The app is already open but could not be brought to the front.",
           );
         if (switched) {
+          layouts.opened(s.text);
           rememberAction(`Switched to ${s.text}, which was already open`);
           if (!localOnly)
             result = [
@@ -1954,6 +2045,7 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
             : "Another application is in front. Inspect the new screen before continuing. Leave unrelated windows alone.";
           result = [result, note].filter(Boolean).join(" ");
         }
+        if (opened?.ok) layouts.opened(s.text);
         rememberAction(
           opened?.ok === false
             ? `Tried to open ${s.text}, but ${opened.found} came to the front`
@@ -2015,28 +2107,74 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
         };
         const start = last;
         const windows = process.platform === "win32";
-        // On Windows the pointer travels like a hand: curved, eased, timed by
-        // distance, with a small corrected overshoot on long moves.
-        const frames = config.slow ? 16 : 1;
-        const route = windows
-          ? humanPath(start, p, { slow: !!config.slow, bounds })
-          : Array.from({ length: frames }, (_, i) => ({
-              x: Math.round(start.x + ((p.x - start.x) * (i + 1)) / frames),
-              y: Math.round(start.y + ((p.y - start.y) * (i + 1)) / frames),
-              t: i * 12,
+        const smart =
+          (windows || mac) &&
+          config.smartMouse !== false &&
+          a.includes("click") &&
+          (p.x !== start.x || p.y !== start.y);
+        if ((windows || mac) && driver.pressing?.())
+          throw Error("Paused · You took control");
+        if (smart) {
+          // Animate only the overlay. The physical pointer stays with the user
+          // until the verified click and skips intermediate hover targets.
+          if (overlay && !overlay.isDestroyed() && !overlay.isVisible()) {
+            const path = humanPath(start, p, {
+              slow: !!config.slow,
+              bounds,
+            }).map((point) => ({
+              x: point.x - bounds.x,
+              y: point.y - bounds.y,
             }));
-        const started = performance.now();
-        for (const point of route) {
-          const wait = started + point.t - performance.now();
-          if (wait > 0) await delay(wait);
-          await check();
-          last = { x: point.x, y: point.y };
-          await driver.move(
-            mac || compositor ? last : screen.dipToScreenPoint(last),
-          );
+            const duration = config.slow
+              ? 440
+              : Math.round(
+                  Math.min(
+                    230,
+                    90 + Math.hypot(p.x - start.x, p.y - start.y) * 0.16,
+                  ),
+                );
+            mark({ action: "pointer", path, duration });
+            try {
+              await delay(duration);
+            } finally {
+              if (token === epoch) clearOverlay();
+            }
+            await delay(25);
+          }
+          const current = await check();
+          if (
+            driver.pressing?.() ||
+            current.x !== start.x ||
+            current.y !== start.y
+          )
+            throw Error("Paused · You took control");
+          home = start;
+          last = p;
+          await driver.move(mac ? p : screen.dipToScreenPoint(p));
+        } else {
+          // On Windows the pointer travels like a hand: curved, eased, timed by
+          // distance, with a small corrected overshoot on long moves.
+          const frames = config.slow ? 16 : 1;
+          const route = windows
+            ? humanPath(start, p, { slow: !!config.slow, bounds })
+            : Array.from({ length: frames }, (_, i) => ({
+                x: Math.round(start.x + ((p.x - start.x) * (i + 1)) / frames),
+                y: Math.round(start.y + ((p.y - start.y) * (i + 1)) / frames),
+                t: i * 12,
+              }));
+          const started = performance.now();
+          for (const point of route) {
+            const wait = started + point.t - performance.now();
+            if (wait > 0) await delay(wait);
+            await check();
+            last = { x: point.x, y: point.y };
+            await driver.move(
+              mac || compositor ? last : screen.dipToScreenPoint(last),
+            );
+          }
         }
         if (a.includes("click"))
-          await delay(windows ? settleBeforeClick() : 15);
+          await delay(smart ? 25 : windows ? settleBeforeClick() : 15);
         if (
           a.includes("click") ||
           (a === "scroll" && process.platform === "win32")
@@ -2048,6 +2186,13 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
           await delay(35);
           observed = await check();
         }
+        if (
+          home &&
+          (driver.pressing?.() ||
+            observed.x !== last.x ||
+            observed.y !== last.y)
+        )
+          throw Error("Paused · You took control");
         if (process.platform === "win32")
           alignWindowsPointer(last, observed, screen, driver.move, mode);
       }
@@ -2059,21 +2204,34 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
               : undefined;
           await guard.recheck(before, s, clickPoint);
           const current = await check();
+          if (home && (current.x !== last.x || current.y !== last.y))
+            throw Error("Paused · You took control");
           if (process.platform === "win32")
             alignWindowsPointer(last, current, screen, driver.move, mode);
         }
+        if (driver.pressing?.()) throw Error("Paused · You took control");
         inputSent = true;
         await driver.click(
           last,
           a === "right_click" ? "right" : "left",
           a === "double_click" ? 2 : 1,
         );
-        if (process.platform === "win32" && overlay && !overlay.isDestroyed()) {
+        const clicked = last;
+        if (home) {
+          await delay(35);
+          await putBack();
+          if (token !== epoch) throw Error("Cancelled");
+        }
+        if (
+          (process.platform === "win32" || mac) &&
+          overlay &&
+          !overlay.isDestroyed()
+        ) {
           const alreadyVisible = overlay.isVisible();
           const pulse = {
             action: "pulse",
-            x: last.x - bounds.x,
-            y: last.y - bounds.y,
+            x: clicked.x - bounds.x,
+            y: clicked.y - bounds.y,
           };
           if (alreadyVisible) overlay.webContents.send("mark", pulse);
           else mark(pulse);
@@ -2152,6 +2310,7 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
       askNext = false;
       if (guard.unverified) break;
     } catch (error) {
+      if (home && !stoppedByPerson(error)) await putBack().catch(() => {});
       if (
         inputSent &&
         s.action.includes("click") &&
@@ -2380,6 +2539,9 @@ function connect(voiceSession = false) {
     language: languageCode(config.language),
     preferences: [
       languageInstructions(config.language),
+      !linux &&
+        Client === Gemini &&
+        "For requests to arrange apps side by side or in a grid, swap sides or undo a layout, call desktop once with a wait step. Jiwa handles the layout from the user's transcript.",
       reviewMode() === "never" && handsFree,
       config.preferences,
     ]
@@ -2387,6 +2549,8 @@ function connect(voiceSession = false) {
       .join("\n"),
     cancel,
     shortcuts,
+    desktopRequest: spokenDesktop,
+    performDesktop,
     prepareTabs: () => tabReader?.prepare(),
     activeTarget:
       process.platform === "win32"
@@ -2401,7 +2565,9 @@ function connect(voiceSession = false) {
     workflow: (text) => {
       request = text;
       acted = false;
-      return isWorkflow(text) ? runWorkflow(text, true) : undefined;
+      if (isWorkflow(text)) return runWorkflow(text, true);
+      const task = desktopRequest(text);
+      if (task) return performDesktop(task);
     },
     // Window titles and recent actions require their own permission.
     observe: async (frame, share = true) => {
@@ -2944,7 +3110,8 @@ function queueFollowUp(input) {
   return true;
 }
 function directOpen(text) {
-  if (process.platform !== "win32" || isWorkflow(text)) return false;
+  if (process.platform !== "win32" || isWorkflow(text) || desktopRequest(text))
+    return false;
   return local(jiwa.splitCommand(text)[0], config.language)?.action === "open";
 }
 async function run(input, after) {
@@ -2954,7 +3121,8 @@ async function run(input, after) {
     dropChain();
   }
   // Do the first part now when it is a command of its own, and the rest after.
-  if (!isWorkflow(input)) {
+  const desktopIntent = !isWorkflow(input) && desktopRequest(input);
+  if (!desktopIntent && !isWorkflow(input)) {
     input = correctedLaunch(input, config.language);
     const [head, rest] = jiwa.splitCommand(input);
     if (rest && local(head, config.language)) {
@@ -2984,7 +3152,7 @@ async function run(input, after) {
   const saved = isWorkflow(input);
   // File operations stay local on GNOME. Replay still requests sharing.
   const localWorkflow = driver.gnome && saved && managesWorkflows(input);
-  if (!saved && !step && !configured() && !target) {
+  if (!desktopIntent && !saved && !step && !configured() && !target) {
     ui("draft", input);
     setup.open("ai");
     return;
@@ -2993,7 +3161,7 @@ async function run(input, after) {
   else cancel();
   metrics.send(
     "command_started",
-    saved || step || !configured() ? "local" : provider(),
+    desktopIntent || saved || step || !configured() ? "local" : provider(),
   );
   watchEscape();
   clearTimeout(idleTimer);
@@ -3014,7 +3182,18 @@ async function run(input, after) {
       if (token !== epoch) return;
     }
 
-    if (saved) {
+    if (desktopIntent) {
+      await delay(35);
+      if (token !== epoch) return;
+      const message = await performDesktop(desktopIntent);
+      if (token === epoch)
+        finish(
+          message,
+          /[?]$/.test(message) || desktopIntent.kind === "clarify"
+            ? "note"
+            : "done",
+        );
+    } else if (saved) {
       await delay(35);
       if (token !== epoch) return;
       const { signal } = guard;
@@ -3304,7 +3483,12 @@ else
         open();
       }
     };
-    hotkey = new Hotkey(globalShortcut, toggle);
+    hotkey = new Hotkey(globalShortcut, () => {
+      // Control+Space always targets the floating panel, including notch Macs.
+      if (mac && !bar.isDestroyed() && !bar.isVisible() && !busy && !voice)
+        island?.hide();
+      toggle();
+    });
     if (mac && !waylandOnly) {
       island = new Island({
         active: () => !!(busy || voice || reviewing()),
@@ -3375,6 +3559,7 @@ else
         ? hotkey.start(config.shortcut).then((value) => {
             shortcut = value;
             refreshSettings();
+            hub?.notify("sync");
             presence.refresh();
           })
         : Promise.resolve();
@@ -3444,6 +3629,8 @@ else
               write({ ...config, spaceShortcuts: value });
               updateSpaceWatch();
             }
+            if (op === "smartMouse" && typeof value === "boolean")
+              write({ ...config, smartMouse: value });
             if (op === "shareDesktop" && typeof value === "boolean") {
               journal.clear();
               write({ ...config, shareDesktop: value });
@@ -3506,11 +3693,15 @@ else
             muted: !!muted,
             spaceShortcuts: !!config.spaceShortcuts,
             spaceSupported: !!driver.spaceKey,
+            smartMouse: linux ? undefined : config.smartMouse !== false,
             shareDesktop: !!config.shareDesktop,
             startingMic: awaitingMic,
             liveReplies: config.liveReplies !== false,
             review: reviewMode(),
             shortcut: shortcut ? labels(shortcut).join(" + ") : "",
+            macBarShortcut: mac
+              ? (hotkey.extra || shortcut) === "Control+Space"
+              : undefined,
           }),
           panel: async (page) => {
             if (["key", "server"].includes(page)) {
@@ -3565,7 +3756,7 @@ else
               !voice &&
               !busy
             )
-              ui("barHint", labels(shortcut));
+              ui("barHint", labels(hotkey.extra || shortcut));
           });
         };
         hub.window.once("ready-to-show", () => {

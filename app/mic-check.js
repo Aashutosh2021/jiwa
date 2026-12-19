@@ -43,7 +43,9 @@ function microphoneCheck(button, meter, result) {
       track.onended = disconnected;
       const context = (current.context = new AudioContext());
       const analyser = context.createAnalyser();
-      analyser.fftSize = 1024;
+      // Cover the entire 50 ms poll interval, including short syllables
+      // that would fall between two 1024-sample reads at 48 kHz.
+      analyser.fftSize = (context.sampleRate || 48000) > 81920 ? 8192 : 4096;
       context.createMediaStreamSource(stream).connect(analyser);
       await context.resume();
       if (run !== current) return;

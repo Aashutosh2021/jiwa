@@ -343,10 +343,10 @@ function declinedAction(input) {
   const words = spoken(input).replace(/^(?:jiwa|bhai|please)[, ]+/, "");
   if (/^(?:type|likho|लिखो|write|dictate)\s/i.test(words)) return false;
   return (
-    /^(?:do not|don['’]?t|never) (?:open|launch|start|click|close|send|delete|type)\b/i.test(
+    /^(?:do not|don['’]?t|never) (?:open|launch|start|click|close|send|delete|type|arrange|tile|move|swap|undo|split|scroll|put|snap|restore)\b/i.test(
       words,
     ) ||
-    /(?:^|\s)(?:mat|मत) (?:kholo|khol|karo|kar|click|bhejo|खोलो|खोल|करो|कर|भेजो|क्लिक)(?:\s|[।.!?]|$)/iu.test(
+    /(?:^|\s)(?:mat|मत) (?:kholo|khol|karo|kar|click|bhejo|lagao|laga|rakho|scroll|खोलो|खोल|करो|कर|भेजो|क्लिक|लगाओ|लगा|रखो)(?:\s|[।.!?]|$)/iu.test(
       words,
     )
   );
@@ -380,6 +380,9 @@ class LocalCommands {
   complete(input, language) {
     const step = this.peek(input, language);
     return (
+      ["scroll", "undo", "swap"].includes(
+        require("./desktop-voice").desktopRequest(input)?.kind,
+      ) ||
       ["open", "scroll", "snap_left", "snap_right"].includes(step?.action) ||
       (step?.action === "press" &&
         /^(?:primary\+t|ctrl\+(?:shift\+)?tab|pageup|pagedown|left|right|up|down)$/.test(
@@ -392,7 +395,7 @@ class LocalCommands {
     if (
       previous &&
       this.now() - previous.at < 15000 &&
-      (/^(?:a little more|a bit more|scroll a little more)$/.test(
+      (/^(?:a little more|a bit more|scroll a little more|thoda aur|thoda sa aur|aur thoda|थोड़ा और|थोड़ा और)$/u.test(
         spoken(input),
       ) ||
         (chineseCommands(language) &&
@@ -581,6 +584,7 @@ function validate(steps) {
   return steps;
 }
 module.exports = {
+  appName,
   correctedLaunch,
   declinedAction,
   launchRequest,

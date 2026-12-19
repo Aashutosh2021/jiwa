@@ -372,6 +372,14 @@ class Gemini {
     if (turn.rounds || typeof raw !== "string") return;
     raw = correctedLaunch(raw, this.language);
     turn.declined = declinedAction(raw);
+    // Replace a partial match when the next piece of speech arrives.
+    // Only the user's transcript can choose a local desktop request.
+    turn.desktop =
+      !turn.declined && this.performDesktop && this.desktopRequest?.(raw);
+    if (turn.desktop) {
+      turn.launch = turn.builtin = turn.target = turn.afterLaunch = null;
+      return;
+    }
     const text = raw
       .trim()
       .replace(/[.!?]+$/, "")
@@ -507,7 +515,9 @@ class Gemini {
       const missingLaunch = !turn.rounds && turn.launch;
       const missingWindow =
         !turn.rounds && windowOps.includes(turn.builtin?.action);
-      const unfinished = missingLaunch || missingWindow || turn.remaining;
+      const missingDesktop = !turn.rounds && turn.desktop;
+      const unfinished =
+        missingDesktop || missingLaunch || missingWindow || turn.remaining;
       const asking = /[?？]/u.test(turn.reply);
       if (unfinished && !turn.reminded && !asking) {
         turn.reminded = true;
@@ -518,14 +528,16 @@ class Gemini {
         turn.preparing = false;
         this.deadline(turn);
         for (const message of this.wire.text(
-          missingWindow
-            ? "No window action was sent. Call desktop once with the requested window step or ask a short question if blocked. Requested step: " +
+          missingDesktop
+            ? "No action was sent. Call desktop once with a wait step for Jiwa to run the local request."
+            : missingWindow
+              ? "No window action was sent. Call desktop once with the requested window step or ask a short question if blocked. Requested step: " +
                 JSON.stringify(turn.builtin)
-            : missingLaunch
-              ? "No app action was sent. Use desktop to open the requested app, then inspect the screen before continuing. Ask a short question if blocked. App and remaining user instructions: " +
-                JSON.stringify(turn.launch)
-              : "The app launch was only the first step. Inspect the new screen. Continue the remaining request, or ask one specific question if blocked. Remaining user request: " +
-                JSON.stringify(turn.remaining),
+              : missingLaunch
+                ? "No app action was sent. Use desktop to open the requested app, then inspect the screen before continuing. Ask a short question if blocked. App and remaining user instructions: " +
+                  JSON.stringify(turn.launch)
+                : "The app launch was only the first step. Inspect the new screen. Continue the remaining request, or ask one specific question if blocked. Remaining user request: " +
+                  JSON.stringify(turn.remaining),
           data,
         ))
           this.send(message);
@@ -535,13 +547,15 @@ class Gemini {
       this.turn = null;
       clearTimeout(this.timer);
       const reply =
-        !asking && missingWindow
-          ? "The window didn't change. Which app should I use?"
-          : !asking && missingLaunch
-            ? "I couldn't open the app. What is its exact name?"
-            : turn.remaining && !asking
-              ? "The app step finished, but the rest is not verified. What should I work on inside the app?"
-              : turn.reply.trim();
+        !asking && missingDesktop
+          ? "I didn't receive an action. Please repeat the command."
+          : !asking && missingWindow
+            ? "The window didn't change. Which app should I use?"
+            : !asking && missingLaunch
+              ? "I couldn't open the app. What is its exact name?"
+              : turn.remaining && !asking
+                ? "The app step finished, but the rest is not verified. What should I work on inside the app?"
+                : turn.reply.trim();
       if (this.streaming && !turn.rounds && !reply && !turn.audible) {
         if (this.missed) this.missed();
         else this.done("Didn’t catch that. Try again?");
@@ -582,7 +596,7 @@ class Gemini {
     // Never treat a partially replayed group as a fresh plan.
     const replay = calls.filter((c) => this.seen.has(c.id));
     if (replay.length === calls.length) return;
-    const single = !!(turn.builtin || turn.target);
+    const single = !!(turn.desktop || turn.builtin || turn.target);
     if (single && turn.pending) return;
     // A call that overlaps a running one, or one past the step limit, is
     // answered as skipped. Closing the session would end hands-free voice.
@@ -642,6 +656,33 @@ class Gemini {
       return decline(
         "Part of this request already ran. Check the result before continuing.",
       );
+    if (turn.desktop) {
+      turn.pending = ids;
+      turn.toolTurn = this.direct;
+      turn.rounds += calls.length;
+      for (const id of ids) this.seen.add(id);
+      let output;
+      try {
+        output = await this.performDesktop(turn.desktop);
+      } catch (error) {
+        output = error.message || "Could not complete that request.";
+      }
+      if (this.turn !== turn) return;
+      this.finishTools(
+        calls.map((c, i) => ({
+          id: c.id,
+          name: c.name,
+          response: { output: i ? "Handled by the first action." : output },
+        })),
+        this.streaming && !turn.audible && this.liveFeedback?.(),
+      );
+      this.turn = null;
+      turn.controller.abort();
+      clearTimeout(this.timer);
+      this.done(output);
+      this.renewIfIdle();
+      return;
+    }
     const proposed = (c) => {
       // The exact user-named app is authoritative. An early click, Win+R,
       // or an invalid app alias must not reach the pre-launch desktop.

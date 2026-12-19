@@ -74,15 +74,16 @@ require("../app/main");
   const bar = await until(() => find("bar.html"));
   const js = (s) => hub.webContents.executeJavaScript(s);
   await until(() => threads.length);
+  await until(() => hub.isVisible() && js("!document.hidden"));
   await js(
     "document.querySelector('[data-tab=voice]').click(); document.getElementById('checkMic').click()",
   );
   await until(() => js("!document.getElementById('micLevel').hidden"));
   assert.equal(blocks, 0);
-  await until(() =>
-    js(
-      "document.getElementById('micResult').textContent.includes('picking up sound')",
-    ),
+  await until(() => js("document.getElementById('micLevel').hidden"));
+  assert.match(
+    await js("document.getElementById('micResult').textContent"),
+    /picking up sound/,
   );
   assert.equal(await js("document.getElementById('micLevel').hidden"), true);
   assert.equal(blocks, 0);

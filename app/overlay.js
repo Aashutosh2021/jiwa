@@ -33,11 +33,28 @@ function drawLine(el, x, y, w, h) {
 }
 sky.on("clear", () => document.body.replaceChildren());
 sky.on("mark", (s) => {
+  if (s.action === "pointer") {
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const tip = add("pointer");
+    tip.innerHTML =
+      '<svg viewBox="0 0 26 30" width="26" height="30"><path d="M3 2L23 16 14 17 10 27Z" fill="#1364da" stroke="white" stroke-linejoin="round" stroke-width="2"/></svg>';
+    place(tip, -3, -2, 26, 30);
+    tip.animate(
+      s.path.map((p) => ({
+        transform: "translate(" + p.x + "px," + p.y + "px)",
+      })),
+      { duration: s.duration, fill: "forwards" },
+    );
+    return;
+  }
   if (s.action === "pulse") {
     const ring = add("pulse");
     place(ring, s.x - 22, s.y - 22, 44, 44);
     ring.animate(
-      [{ transform: "scale(.4)", opacity: 1 }, { transform: "scale(1.2)", opacity: 0 }],
+      [
+        { transform: "scale(.4)", opacity: 1 },
+        { transform: "scale(1.2)", opacity: 0 },
+      ],
       { duration: 230, easing: "ease-out", fill: "forwards" },
     ).onfinish = () => ring.remove();
     return;
