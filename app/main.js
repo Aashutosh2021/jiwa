@@ -46,7 +46,13 @@ const {
   validate,
   local,
 } = require("./commands");
-const { windowsApps, openWindowsApp } = require("./windows-apps");
+const {
+  isWindowsApp,
+  openWindowsApp,
+  loadStoreApps,
+  refreshApplications,
+  storeId,
+} = require("./windows-apps");
 const Live = require("./realtime");
 const { Gemini } = require("./gemini");
 const LocalVision = require("./local-vision");
@@ -104,7 +110,8 @@ const {
 const { humanPath, settleBeforeClick, wheelPath } = require("./motion");
 const { Answer } = require("./controls/answer");
 const { frontApp } = require("./controls/front");
-const { checkOpened } = require("./open-check");
+const { browserName, closeTabs, moveTabPointer } = require("./browser-tabs");
+const { checkOpened, knownWindow, matchesApp } = require("./open-check");
 const { Desktop } = require("./desktop-state");
 const { Journal } = require("./journal");
 // Jiwa's own windows are never in the list.
@@ -225,6 +232,10 @@ const relaunch =
   !process.argv.some((arg) => arg.startsWith("--ozone-platform="));
 const providerEnv = relaunch ? {} : takeProviderEnvironment(process.env);
 const mac = process.platform === "darwin";
+const tabReader =
+  process.platform === "win32"
+    ? require("./controls/windows").tabReader()
+    : null;
 let bar,
   overlay,
   presence,
@@ -1066,6 +1077,9 @@ function presenceState() {
 }
 function applyPresence() {
   presence.apply(config.show || "both");
+  // The dashboard itself owns the sole Windows taskbar preview.
+  if (process.platform === "win32" && hub && !hub.window.isDestroyed())
+    hub.window.setSkipTaskbar(config.show === "bar");
 }
 function choose(id) {
   if (id === "stop") return stop();
@@ -1182,6 +1196,7 @@ function cancel() {
   if (!numbers.active) clearOverlay();
 }
 function stop(message = "") {
+  tabReader?.stop();
   dropChain();
   numbers.clear();
   shortcuts.reset();
@@ -1402,7 +1417,11 @@ async function openProgram(name) {
     return;
   }
   if (linux) return driver.launch(name);
-  if (process.platform === "win32" && windowsApps.includes(name))
+  if (
+    process.platform === "win32" &&
+    isWindowsApp(name) &&
+    !Object.hasOwn(programs, name)
+  )
     return openWindowsApp(name);
   const target = programs[name][mac ? 0 : 1];
   if (mac) await promisify(execFile)("/usr/bin/open", ["-a", target]);
@@ -1426,6 +1445,7 @@ function doing({ action, text }) {
     return action.replace("_", " ") + " · " + text;
   if (action === "gmail_compose") return "Opening Gmail";
   if (action === "select_file") return "Selecting file";
+  if (action === "close_tab") return "Closing browser tab";
   if (action === "save_screenshot") return "Saving screenshot";
   if (action === "attach_file") return "Checking attachment";
   if (action === "focus") return tr("Switching to {name}", { name: text });
@@ -1535,7 +1555,21 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
         if (!s) continue;
         validate([s]);
       }
+      if (
+        !localOnly &&
+        s.action === "press" &&
+        /^(?:primary|ctrl)\+w$/.test(s.text) &&
+        browserName(frontApp()?.id)
+      )
+        s = { action: "close_tab", text: "current", effect: s.effect };
       const a = s.action;
+      const tabWindow = a === "close_tab" && driver.active?.();
+      const browser = a === "close_tab" && browserName(frontApp()?.id);
+      if (
+        a === "close_tab" &&
+        (!browser || (s.browser && s.browser !== browser))
+      )
+        throw Error("Bring the requested browser window to the front.");
       const inspectNext = () => {
         if (index < steps.length - 1)
           result +=
@@ -1613,6 +1647,7 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
             "copy_region",
             "save_screenshot",
             "close_window",
+            "close_tab",
           ].includes(a)
         )
           ? {}
@@ -1632,8 +1667,64 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
         const feedback = await guard.after(s, index < steps.length - 1);
         if (feedback) result = [result, feedback].filter(Boolean).join(" ");
       };
+      if (a === "close_tab") {
+        const ensure = async () => {
+          signal.throwIfAborted();
+          const point = await check();
+          if (
+            browserName(frontApp()?.id) !== browser ||
+            (tabWindow && driver.active() !== tabWindow)
+          )
+            throw Error("Browser focus changed. Stopped.");
+          return point;
+        };
+        const access = mac ? platformAccess() : null;
+        try {
+          result = await closeTabs(s, {
+            reader: tabReader || {
+              read: (probe, header) => access.run("tabs", { probe, header }),
+            },
+            check: ensure,
+            windowClosed: () => tabWindow && !driver.isWindow(tabWindow),
+            progress: (n, total) => {
+              if (n > 1) live?.typingPause?.(1000);
+              status("Closing tab " + n + " / " + total);
+            },
+            move: async ([x, y]) => {
+              const end = mac ? { x, y } : screen.screenToDipPoint({ x, y });
+              if (visibility.park(end)) await delay(35);
+              await moveTabPointer(last, end, ensure, (p) => {
+                last = p;
+                driver.move(mac ? p : screen.dipToScreenPoint(p));
+              });
+            },
+            click: async ([x, y]) => {
+              const at = await ensure();
+              if (!mac) {
+                alignWindowsPointer(last, at, screen, driver.move, mode);
+                driver.move({ x, y });
+              }
+              inputSent = true;
+              driver.click(last, "left", 1);
+            },
+          });
+        } finally {
+          access?.close();
+        }
+        rememberAction(result);
+        inspectNext();
+        break;
+      }
       if (windowAction) {
-        result = await windowAction(check);
+        result = await windowAction(
+          check,
+          process.platform === "win32"
+            ? (point) => {
+                last = screen.screenToDipPoint(point);
+                driver.move(point);
+              }
+            : undefined,
+        );
         rememberAction(`${result} (${s.text})`);
         if (index < steps.length - 1) await verify();
         if (guard.unverified) break;
@@ -1792,6 +1883,12 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
               .filter(Boolean)
               .join(" ");
           await delay(150);
+          // The foreground handle was verified. Further clicks need a
+          // fresh image, even when switching to the already-active window.
+          if (!localOnly && !resolveStep) {
+            inspectNext();
+            break;
+          }
           await verify();
           if (guard.unverified) break;
           continue;
@@ -1803,9 +1900,29 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
           front: frontApp,
           before,
           self: ownNames(),
+          timeout:
+            s.text === "androidstudio"
+              ? 18000
+              : s.text === "vscode"
+                ? 10000
+                : isWindowsApp(s.text)
+                  ? 6000
+                  : 2500,
           signal,
         });
         if (token !== epoch) throw Error("Cancelled");
+        if (
+          !opened &&
+          process.platform === "win32" &&
+          isWindowsApp(s.text) &&
+          knownWindow(s.text)
+        ) {
+          return (
+            "Could not verify that " +
+            s.text +
+            " is in front. Is the requested window visible?"
+          );
+        }
         if (opened?.ok === false) {
           const values = { name: s.text, found: opened.found };
           const note = localOnly
@@ -1818,7 +1935,11 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
             ? `Tried to open ${s.text}, but ${opened.found} came to the front`
             : `Opened ${s.text}`,
         );
-        if (!localOnly) await delay(220);
+        if (!localOnly) await delay(s.text === "vscode" ? 500 : 220);
+        if (!localOnly && !resolveStep) {
+          inspectNext();
+          break;
+        }
         await verify();
         if (opened?.ok === false) {
           inspectNext();
@@ -1842,6 +1963,10 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
           `Switched to ${win.name}${win.title && win.title !== win.name ? ": " + win.title : ""}`,
         );
         await delay(150);
+        if (!localOnly && !resolveStep) {
+          inspectNext();
+          break;
+        }
         await verify();
         if (guard.unverified) break;
         continue;
@@ -2003,6 +2128,15 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
       askNext = false;
       if (guard.unverified) break;
     } catch (error) {
+      if (s?.action === "close_tab") {
+        if (localOnly || stoppedByPerson(error) || reviewMode() !== "never")
+          throw error;
+        return (
+          "The close_tab step did not work: " +
+          error.message +
+          " Look at the new screenshot only. Stop here and do not retry or dismiss dialogs."
+        );
+      }
       if (
         error?.changed &&
         !approved &&
@@ -2061,7 +2195,7 @@ function stoppedByPerson(error) {
   );
 }
 const fixItYourself =
-  " Look at the new screenshot, work out what went wrong and fix it another way: the right element, the keyboard, waiting for the page to load, closing a popup in the way, or undoing a wrong step. Then finish the task. Do not ask the user.";
+  " Look at the new screenshot. Check the target, wait for loading if needed and fix it another way using a visible control. Do not ask the user to approve a routine retry. If the target is ambiguous or progress is still blocked, ask one specific question. Never repeat an action whose outcome is uncertain.";
 // Hands-free: a step that failed goes back to the model with the reason, so
 // it can correct itself instead of the person getting a pause to click.
 function failedStep(step, error) {
@@ -2129,7 +2263,7 @@ async function recoverChange(
   );
 }
 const handsFree =
-  "Hands-free mode: the user has already allowed every action they ask for, including clicks, typing, key presses such as meta+d, closing or minimizing windows, uploads and sends. Never ask for permission or confirmation and never ask whether you should do it: do it right away, without narrating between steps. If a step fails, a click misses, the wrong thing opens, nothing changes or a popup gets in the way, look at the new screenshot, work out what went wrong, undo it if needed (escape, alt+left, closing what opened by mistake) and try another way until the requested task is done. Another way never means opening an app, site or window the user did not ask for. Ask a question only when the request is missing something you cannot see or work out, such as an email address. Stop at once when the user says stop, presses Esc or takes over the mouse or keyboard.";
+  "Hands-free mode. Carry out the user's requested steps without routine approval questions or narration. If a step fails, inspect the new screenshot and try a different visible control when safe. Never guess another app, site, file or window. If the goal is ambiguous, a required detail is missing or you remain blocked, ask one short question that will let you continue. Stop at once when the user says stop, presses Esc or takes over the mouse or keyboard.";
 // Hinglish is shown in Latin letters, even when speech comes back in Devanagari.
 const latin = (text) =>
   languageCode(config.language) === "hi-Latn" ? romanize(text) : text;
@@ -2182,6 +2316,8 @@ function connect(voiceSession = false) {
   }[mode];
   let settled;
   function prepare() {
+    if (process.platform === "win32") refreshApplications();
+    if (tabReader && browserName(frontApp()?.id)) tabReader.prepare();
     if (!reviewing() && visibility.park()) {
       presence?.setToolTip(voice ? listeningTip() : tr("Opensky · Working"));
       settled = delay(55);
@@ -2213,6 +2349,17 @@ function connect(voiceSession = false) {
       .join("\n"),
     cancel,
     shortcuts,
+    prepareTabs: () => tabReader?.prepare(),
+    activeTarget:
+      process.platform === "win32"
+        ? (name) => {
+            if (name === "active") return driver.active();
+            if (!knownWindow(name)) return undefined;
+            return matchesApp(name, frontApp("win32", !!storeId(name)))
+              ? driver.active()
+              : null;
+          }
+        : undefined,
     workflow: (text) => {
       request = text;
       acted = false;
@@ -2246,6 +2393,7 @@ function connect(voiceSession = false) {
         ui("voiceAudio", chunk);
     },
     stopAudio: () => ui("silence"),
+    liveFeedback: () => voice && config.liveReplies !== false && !reviewing(),
     acknowledge: () => {
       if (voice && config.liveReplies !== false) hub?.acknowledge();
     },
@@ -2436,6 +2584,9 @@ async function startListening(requested, automatic) {
     });
   if (requested !== epoch) return;
   request = "";
+  // Compile the read-only helper while voice is connecting. No tab or
+  // window is inspected until the user actually requests a tab action.
+  tabReader?.prepare();
   const client = connect(true);
   if (requested !== epoch) return;
   if (!client.speech?.recognize) numbers.clear();
@@ -2750,6 +2901,7 @@ function directOpen(text) {
   return local(jiwa.splitCommand(text)[0], config.language)?.action === "open";
 }
 async function run(input, after) {
+  if (process.platform === "win32") refreshApplications();
   if (after === undefined) {
     if (queueFollowUp(input)) return;
     dropChain();
@@ -2822,10 +2974,44 @@ async function run(input, after) {
     } else if (step) {
       if (!["label", "open", "record"].includes(step.action)) await delay(35);
       if (token !== epoch) return;
+      const previousLaunch =
+        after && process.platform === "win32" && local(after, config.language);
+      // A queued "move it left" still refers to the app we just opened,
+      // even if another window appears between the two commands.
+      const refersToLaunch =
+        previousLaunch?.action === "open" &&
+        operations.includes(step.action) &&
+        step.text === "active";
+      const bound =
+        refersToLaunch ||
+        (previousLaunch?.action === "open" &&
+          isWindowsApp(previousLaunch.text) &&
+          ["press", "type", "click", "double_click", "right_click"].includes(
+            step.action,
+          ));
+      if (bound) {
+        const current = await checkOpened(previousLaunch.text, {
+          front: frontApp,
+          timeout: 0,
+          signal: guard.signal,
+        });
+        if (!current?.ok)
+          return finish(
+            "Which window should I use? The requested app is no longer in front.",
+            "reply",
+          );
+        if (refersToLaunch) step.text = previousLaunch.text;
+      }
       const result =
         step.action === "numbers"
           ? await navigate(step.command)
-          : await act([step], true);
+          : await act(
+              [step],
+              true,
+              bound && ["type", "press"].includes(step.action)
+                ? driver.active()
+                : undefined,
+            );
       if (token === epoch) {
         shortcuts.completed(step);
         const done = tr("Done");
@@ -2932,6 +3118,7 @@ if (relaunch) {
   app.quit();
 else
   app.whenReady().then(() => {
+    if (process.platform === "win32") void loadStoreApps();
     startedAtLogin = login.launchedAtLogin();
     locale = language(app.getPreferredSystemLanguages()[0] || app.getLocale());
     configPath = path.join(app.getPath("userData"), "preferences.json");
@@ -3048,11 +3235,18 @@ else
         remember,
       });
     }
-    const toggle = () => {
+    const toggle = (fromDashboard = false) => {
+      if (bar.isDestroyed()) return;
       if (!bar.isVisible() && setup?.pressed()) return;
-      if (bar.isVisible() && bar.isFocused()) {
-        stop();
+      if (
+        bar.isVisible() &&
+        (bar.isFocused() || (hub && !voice && !busy && !reviewing()))
+      ) {
+        if (voice || busy || reviewing() || numbers.active) stop();
         bar.hide();
+      } else if (fromDashboard) {
+        visibility.parked = false;
+        bar.showInactive();
       } else {
         open();
       }
@@ -3123,13 +3317,25 @@ else
     }
     updateSpaceWatch();
     // GNOME and the Wayland-only mode set their shortcut in the desktop.
-    if (!driver.gnome && !waylandOnly)
-      hotkey.start(config.shortcut).then((value) => {
-        shortcut = value;
-        refreshSettings();
-        presence.refresh();
-      });
-    presence = new Presence({ state: presenceState, choose, open: show, tr });
+    const shortcutReady =
+      !driver.gnome && !waylandOnly
+        ? hotkey.start(config.shortcut).then((value) => {
+            shortcut = value;
+            refreshSettings();
+            presence.refresh();
+          })
+        : Promise.resolve();
+    presence = new Presence({
+      state: presenceState,
+      choose,
+      open: () => {
+        // In tray-only mode there is no taskbar button to restore Jiwa.
+        if (process.platform === "win32" && config.show === "bar" && hub)
+          return hub.show();
+        return show();
+      },
+      tr,
+    });
     applyPresence();
     updates.later = true;
     // macOS activates the app on its first launch. That must not reveal a
@@ -3172,6 +3378,8 @@ else
       if (!waylandOnly) {
         hub = jiwa.start({
           hidden: startedAtLogin,
+          trayOnly: process.platform === "win32" && config.show === "bar",
+          toggleBar: () => toggle(true),
           taskSetting: async (op, value, win) => {
             if (op === "spaceShortcuts" && typeof value === "boolean") {
               write({ ...config, spaceShortcuts: value });
@@ -3211,6 +3419,8 @@ else
           install: (version) => updates.install(version),
           daily: (enabled) => change("automaticUpdates", enabled),
           state: () => ({
+            barVisible:
+              !bar.isDestroyed() && (bar.isVisible() || !!visibility.parked),
             taskFile:
               taskFiles.current && path.basename(taskFiles.current.file),
             chatAudioModels,
@@ -3259,7 +3469,7 @@ else
             // With a notch the island shows the request; the bar stays away.
             if (op === "voice" && islandListens()) return listenOnIsland();
             if (op === "send" && (islandReady() || directOpen(text))) {
-              stepAside();
+              if (islandReady()) stepAside();
               previous = driver.active?.();
               ui("prepare");
               request = text;
@@ -3276,6 +3486,35 @@ else
               await run(text);
             }
           },
+        });
+        // Keep keyboard focus on the dashboard. A background login launch
+        // waits until the user actually opens or restores it.
+        const revealBar = () => {
+          hub.window.removeListener("show", revealBar);
+          hub.window.removeListener("restore", revealBar);
+          if (bar.isDestroyed() || visibility.parked || busy || reviewing())
+            return;
+          if (!bar.isVisible()) bar.showInactive();
+          shortcutReady.then(() => {
+            if (
+              shortcut &&
+              !bar.isDestroyed() &&
+              bar.isVisible() &&
+              !voice &&
+              !busy
+            )
+              ui("barHint", labels(shortcut));
+          });
+        };
+        hub.window.once("ready-to-show", () => {
+          if (!startedAtLogin) return revealBar();
+          hub.window.once("show", revealBar);
+          hub.window.once("restore", revealBar);
+        });
+        bar.on("show", () => hub.notify("sync"));
+        bar.on("hide", () => {
+          ui("barHint", null);
+          hub.notify("sync");
         });
         scheduleUpdates();
         return;
@@ -3295,6 +3534,7 @@ else
   });
 app.on("before-quit", () => metrics.end());
 app.on("will-quit", () => {
+  tabReader?.stop();
   cleanup();
   globalShortcut.unregisterAll();
 });

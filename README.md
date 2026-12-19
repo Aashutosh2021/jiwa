@@ -27,7 +27,14 @@ Control your desktop in **Hindi, English or Hinglish**. Ask Jiwa to open an app,
 
 All versions are on the [Releases page](https://github.com/AryaBandhu/jiwa/releases).
 
-### Updates in v0.6.0
+### Updates in v0.6.2
+
+- The floating bar appears when you open Jiwa. Its shortcut hint fades after two seconds. Use the **Floating bar** switch in the sidebar or the shortcut shown on Home to show or hide the bar.
+- On Windows, closing Jiwa also removes its taskbar preview. The extra blank preview is gone.
+- Try *“Paint kholo aur usko left side mein laga do”* on Windows. Jiwa can open more installed apps, move the current window and check where it landed. Some apps require more than half the screen.
+- Say *“Close the second tab”* in a supported browser. Jiwa uses the tab’s close button and checks the result. Gemini Live also handles follow-up steps after opening an app.
+
+### Updating Jiwa
 
 The update icon at the top turns yellow when a new version is available. Click it to download the update and follow the progress bar. Finish any active task before restarting. If automatic installation is unavailable, use the download links above. For the portable edition, extract the new ZIP into a fresh folder.
 
@@ -44,7 +51,7 @@ The Windows build is unsigned and the Mac build is not notarized. Check the sour
 - 👀 **Sees your screen.** Jiwa looks at what's on screen and finds the right button, link or search box by name.
 - 🖱️ **Clicks like a human.** The pointer moves on a natural curve and lands in the middle of the control. If the page changes or a click does nothing, Jiwa looks again and tries another way.
 - 🙌 **Hands-free by default.** Jiwa never stops to ask for approval: it opens, clicks, types, closes windows and presses shortcuts like Win + D as soon as you ask. If a click misses or something goes wrong, it looks at the screen again and fixes it itself. Press **Esc** or **Stop** to interrupt Jiwa. To review actions instead, use **Connections → Approvals**.
-- 🧩 **Floating bar.** Press **Ctrl + Space** (Windows) to type a command from anywhere.
+- 🧩 **Floating bar.** **Ctrl + Space** is the default Windows shortcut. Home shows your active shortcut. Hover over the bar and click **×** to hide it.
 
 ## Getting started
 
@@ -110,7 +117,7 @@ npm test             # run the tests
 npx electron-builder --win   # build the Windows installer into dist/
 ```
 
-Mac builds must be made on a Mac (`npx electron-builder --mac`). Releases for both platforms are built automatically by GitHub Actions when a version tag such as `v0.6.0` is pushed. See [.github/workflows/release.yml](.github/workflows/release.yml).
+Mac builds must be made on a Mac (`npx electron-builder --mac`). Releases for both platforms are built automatically by GitHub Actions when a version tag such as `v0.6.2` is pushed. See [.github/workflows/release.yml](.github/workflows/release.yml).
 
 ---
 

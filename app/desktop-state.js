@@ -4,7 +4,7 @@
 // titles can include private text, so they leave this computer only when
 // sharing control names is on.
 const { setTimeout: wait } = require("node:timers/promises");
-const { expects } = require("./open-check");
+const { expects, hostedConsole, matchesApp } = require("./open-check");
 
 // Windows apps whose window belongs to a shared host process. The title says
 // which app it is.
@@ -30,6 +30,13 @@ function findApp(list, name, platform = process.platform) {
     list.find(
       (w) =>
         want.includes(w.app) ||
+        (platform === "win32" &&
+          w.identity &&
+          (!hosts.has(w.app) || !!w.identity.packageId) &&
+          matchesApp(name, w.identity, platform)) ||
+        (platform === "win32" &&
+          (name === "cmd" || name === "powershell") &&
+          hostedConsole(w.app, w.title) === name) ||
         (title && w.app === "applicationframehost.exe" && title.test(w.title)),
     ) || null
   );
@@ -141,6 +148,8 @@ function windowsBackend(self) {
       found.push({
         id,
         app,
+        identity:
+          app === "applicationframehost.exe" ? identify(h, true) : process,
         name:
           app === "applicationframehost.exe"
             ? title

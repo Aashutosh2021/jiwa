@@ -250,6 +250,7 @@ function start(adapter) {
     minWidth: Math.min(920, width),
     minHeight: Math.min(600, height),
     show: false,
+    skipTaskbar: !!adapter.trayOnly,
     backgroundColor: "#090c16",
     autoHideMenuBar: true,
     title: "Jiwa",
@@ -433,11 +434,7 @@ function start(adapter) {
           enableWake(wakeMode === "live");
         return;
       }
-      if (text)
-        w.webContents.send(
-          "jiwa:transcript",
-          prefix + text.slice(0, prefix ? 300 : 1500),
-        );
+      if (text) w.webContents.send("jiwa:transcript", text.slice(0, 5000));
       notify(
         text ? "dictated" : "error",
         text
@@ -624,12 +621,16 @@ function start(adapter) {
     if (
       op === "send" &&
       typeof data === "string" &&
-      data.length <= 1500 &&
+      data.length <= 5000 &&
       adapter.queueFollowUp(data)
     )
       return;
     if (openingPage || lab || dictation || pending || adapter.state().active)
       return "Stop the current task first.";
+    if (op === "bar") {
+      adapter.toggleBar();
+      return state();
+    }
     if (op === "wake") {
       if (listener) {
         halt();
@@ -645,7 +646,7 @@ function start(adapter) {
       enableWake(cloud);
       return;
     }
-    if (listener && op !== "bar") {
+    if (listener) {
       disableWake();
       notify("sync", "Wake listening paused");
     }
@@ -667,29 +668,18 @@ function start(adapter) {
       demo();
       return;
     }
-    if (
-      !["bar", "voice", "ai", "main", "ask", "send", "key", "server"].includes(
-        op,
-      )
-    )
+    if (!["voice", "ai", "main", "ask", "send", "key", "server"].includes(op))
       return;
     const id = ++generation;
     const text = op === "send" && typeof data === "string" ? data.trim() : "";
-    if (op === "send" && (!text || text.length > 1500))
-      return "Use a command up to 1,500 characters.";
+    if (op === "send" && (!text || text.length > 5000))
+      return "Use a command up to 5,000 characters.";
     if (op === "send" && (await web(text))) return;
     if (["main", "ai", "ask", "key", "server"].includes(op)) {
       await adapter.panel(op);
       return;
     }
-    notify(
-      "route",
-      op === "bar"
-        ? "Floating controls opened"
-        : op === "voice"
-          ? "Voice requested"
-          : "Command submitted",
-    );
+    notify("route", op === "voice" ? "Voice requested" : "Command submitted");
     // Keep foreground permission until Windows has activated the chosen app.
     // Minimizing first can hand the keyboard to an unrelated window.
     if (op === "send" && adapter.directOpen(text)) {
@@ -710,6 +700,8 @@ function start(adapter) {
   });
   w.once("ready-to-show", () => {
     if (!adapter.hidden) show();
+    // At login keep the real dashboard available without taking focus.
+    else if (windows && !adapter.trayOnly) w.minimize();
     notify("ready", "Windows controller ready");
   });
   w.loadFile(path.join(__dirname, "jiwa.html"));

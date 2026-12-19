@@ -29,7 +29,9 @@
         ><button data-tab="history"><i data-icon="clock"></i>Activity</button>
       </nav>
       <div class="push"></div>
-      <button data-op="bar"><i data-icon="float"></i>Floating bar</button
+      <button id="barToggle" data-op="bar" aria-pressed="false">
+        <i data-icon="float"></i>Floating bar
+        <span aria-hidden="true"></span></button
       ><button data-op="main"><i data-icon="settings"></i>Settings</button>
       <div class="theme">
         <button data-theme="light">Light</button
@@ -86,7 +88,7 @@
               id="prompt"
               placeholder="Ask Jiwa…"
               aria-label="Command"
-              maxlength="1500"
+              maxlength="5000"
               autocomplete="off"
             /><button
               type="button"
@@ -111,7 +113,7 @@
           </button>
         </div>
         <footer>
-          <span>Floating bar <kbd id="hotkey"></kbd></span
+          <button data-op="bar">Floating bar <kbd id="hotkey"></kbd></button
           ><button data-tab="history" id="latest">View activity</button>
         </footer>
       </section>

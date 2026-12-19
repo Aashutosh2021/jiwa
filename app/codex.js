@@ -158,6 +158,7 @@ class Server {
 // Only exact, single navigation commands can bypass a ChatGPT turn.
 function navigation(step) {
   return (
+    step?.action === "close_tab" ||
     step?.action === "scroll" ||
     step?.action === "open" ||
     (step?.action === "press" &&

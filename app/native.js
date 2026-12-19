@@ -153,6 +153,7 @@ function windows() {
   }
   return {
     active,
+    isWindow: lib.func("int IsWindow(void *)"),
     focus,
     typing: () => windowsTyping(held),
     spaceKey: windowsSpaceKey(held),

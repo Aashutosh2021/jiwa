@@ -39,6 +39,12 @@ public sealed class ControlInfo {
   }
 }
 
+public sealed class BrowserTab {
+  public string id, name;
+  public bool selected;
+  public int[] header, close;
+}
+
 public sealed class ActiveWindow {
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int pid);
@@ -206,6 +212,69 @@ public sealed class ActiveWindow {
 
   public void Walk() { Visit(root, 0); }
 
+  // Only the browser's own tab strip is eligible. Never descend into a
+  // document, where a page could expose an identical-looking tab control.
+  AutomationElement Strip(AutomationElement parent, int depth) {
+    if (depth >= 24) return null;
+    for (var c = walker.GetFirstChild(parent, cache); c != null; c = walker.GetNextSibling(c, cache)) {
+      if (--remaining <= 0) throw new InvalidOperationException();
+      var type = c.Cached.ControlType;
+      if (!Allowed(c) || type == ControlType.Document || type == ControlType.ToolBar ||
+          type == ControlType.Button || Field(type)) continue;
+      if (type == ControlType.Tab) return c;
+      var found = Strip(c, depth + 1);
+      if (found != null) return found;
+    }
+    return null;
+  }
+
+  static int[] Center(AutomationElement el) {
+    var r = el.Cached.BoundingRectangle;
+    if (r.IsEmpty || r.Width < 3 || r.Height < 3) return null;
+    return new int[] { (int)(r.X + r.Width/2), (int)(r.Y + r.Height/2) };
+  }
+
+  public List<BrowserTab> Tabs(string probe, bool header) {
+    if (String.IsNullOrEmpty(probe)) probe = null;
+    var tabs = new List<BrowserTab>();
+    var strip = Strip(root, 0);
+    if (strip == null) return tabs;
+    cache.Add(SelectionItemPattern.IsSelectedProperty);
+    cache.Add(AutomationElement.NameProperty);
+    cache.TreeScope = TreeScope.Subtree;
+    var items = strip.GetUpdatedCache(cache).CachedChildren;
+    foreach (AutomationElement tab in items) {
+      if (tab.Cached.ControlType != ControlType.TabItem) continue;
+      var row = new BrowserTab {
+        id = Identity(tab, window), name = tab.Cached.Name,
+        selected = true.Equals(tab.GetCachedPropertyValue(SelectionItemPattern.IsSelectedProperty)),
+        header = Allowed(tab) ? Center(tab) : null
+      };
+      tabs.Add(row);
+      if (row.header == null || (probe != null && probe != row.id)) continue;
+      if (header) {
+        var p = row.header;
+        var top = Hit(p[0], p[1]);
+        if (top == null || !Automation.Compare(top, tab)) row.header = null;
+        continue;
+      }
+      foreach (AutomationElement button in tab.CachedChildren) {
+        if (button.Cached.ControlType != ControlType.Button || !Allowed(button)) continue;
+        var name = button.Cached.Name.Trim().ToLowerInvariant();
+        if (name != "close" && name != "close tab" && name != "बंद करें" && name != "टैब बंद करें") continue;
+        var p = Center(button);
+        if (p == null || !tab.Cached.BoundingRectangle.Contains(new Point(p[0],p[1]))) continue;
+        if (probe != null) {
+          var top = Hit(p[0],p[1]);
+          if (top == null || !Automation.Compare(top, button)) continue;
+        }
+        row.close = p;
+        break;
+      }
+    }
+    return tabs;
+  }
+
   void Visit(AutomationElement parent, int depth) {
     if (depth >= 32 || Done()) return;
     var node = walker.GetFirstChild(parent, cache);
@@ -262,6 +331,19 @@ $line = [Console]::ReadLine()
 if ($null -eq $line) { exit 0 }
 $request = ConvertFrom-Json -InputObject $line
 $view = [ActiveWindow]::new($request.self)
+if ($request.tabs) {
+  while ($null -ne $request) {
+    try {
+      $tabs = $view.Tabs($request.probe, $request.header)
+      if (!$view.Active()) { throw 'changed' }
+      $writer.WriteLine((ConvertTo-Json -InputObject @{window=$view.window; tabs=$tabs} -Depth 5 -Compress))
+    } catch { $writer.WriteLine('null') }
+    $line = [Console]::ReadLine()
+    if ($null -eq $line) { exit 0 }
+    $request = ConvertFrom-Json -InputObject $line
+    $view = [ActiveWindow]::new($request.self)
+  }
+}
 if ($request.window) {
   if ($request.window -cne $view.window) { exit 1 }
   $view.Probe($request.x, $request.y)
@@ -465,4 +547,55 @@ function createAdapter(start = process.platform === "win32" && spawn) {
   };
 }
 
-module.exports = { createAdapter, ...createAdapter() };
+// Start compilation on a partial utterance, without inspecting any window.
+// Keep the reader warm for consecutive tabs. It never issues input itself.
+function tabReader() {
+  let child, pending, timer;
+  function stop() {
+    clearTimeout(timer);
+    const running = child;
+    child = null;
+    running?.kill();
+    pending?.(null);
+  }
+  function prepare() {
+    clearTimeout(timer);
+    if (!child) {
+      const running = (child = openHelper(spawn));
+      const failed = () => {
+        if (running === child) stop();
+      };
+      running.on("error", failed).on("exit", failed);
+      running.stdin.on("error", failed);
+      require("node:readline")
+        .createInterface({ input: running.stdout })
+        .on("line", (line) => {
+          if (running !== child) return;
+          try {
+            pending?.(JSON.parse(line));
+          } catch {
+            failed();
+          }
+        });
+    }
+    timer = setTimeout(stop, 30000);
+    timer.unref();
+  }
+  function read(probe, header = false) {
+    if (pending) throw Error("Already reading browser tabs");
+    prepare();
+    return new Promise((resolve) => {
+      const timeout = setTimeout(stop, 3500);
+      pending = (value) => {
+        clearTimeout(timeout);
+        pending = null;
+        resolve(value);
+      };
+      child.stdin.write(
+        JSON.stringify({ self: process.pid, tabs: true, probe, header }) + "\n",
+      );
+    });
+  }
+  return { prepare, read, stop };
+}
+module.exports = { createAdapter, tabReader, ...createAdapter() };

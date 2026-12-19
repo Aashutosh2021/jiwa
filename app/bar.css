@@ -64,7 +64,8 @@
   width: 9px;
 }
 /* Always in the Tab order, but it takes no room until it’s needed. */
-#gear {
+#gear,
+#hideBar {
   margin-left: -9px;
   opacity: 0;
   overflow: hidden;
@@ -75,10 +76,63 @@
   width: 0;
 }
 .wide #gear,
-#gear:focus-visible {
+#gear:focus-visible,
+.wide #hideBar,
+#hideBar:focus-visible {
   margin-left: 0;
   opacity: 1;
   width: 30px;
+}
+#hideBar {
+  color: var(--color-text-2);
+  background: transparent;
+}
+#hideBar:hover {
+  background: var(--color-fill-hover);
+}
+#barHint {
+  display: flex;
+  justify-content: center;
+  padding-top: 5px;
+  pointer-events: none;
+}
+#barHint .surface {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 12px;
+  padding: 4px 10px 4px 5px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--color-text-2);
+  white-space: nowrap;
+  animation: barHint 2s ease both;
+}
+#barHint kbd {
+  font: inherit;
+  font-weight: 600;
+  color: var(--color-text);
+  padding: 1px 6px;
+  border-radius: 7px;
+  background: var(--color-fill);
+  box-shadow: inset 0 0 0 1px var(--color-line);
+}
+@keyframes barHint {
+  0%,
+  100% {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  9%,
+  88% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #barHint .surface {
+    animation: none;
+  }
 }
 #carry {
   white-space: nowrap;

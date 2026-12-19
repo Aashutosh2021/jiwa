@@ -81,10 +81,7 @@ class Presence {
       if (dock) app.dock.show()?.catch(() => {});
       else app.dock.hide();
     }
-    if (win) {
-      this.taskbar(dock);
-      this.tasks();
-    }
+    if (win) this.tasks();
     this.refresh();
   }
   createTray() {
@@ -101,42 +98,6 @@ class Presence {
     // Mac opens the menu with either button. On Windows a click is the bar.
     this.tray.on("click", () => (mac ? this.popup() : this.open()));
     this.tray.on("right-click", () => this.popup());
-  }
-  // Windows shows a button for a window, so keep an empty minimized one.
-  taskbar(on) {
-    if (!on) {
-      this.anchor?.destroy();
-      this.anchor = null;
-      return;
-    }
-    if (this.anchor && !this.anchor.isDestroyed()) return;
-    const anchor = (this.anchor = new BrowserWindow({
-      width: 1,
-      height: 1,
-      frame: false,
-      transparent: true,
-      resizable: true,
-      show: false,
-      title: "Jiwa",
-      icon: path.join(__dirname, "../assets/jiwa.png"),
-      webPreferences: { sandbox: true, contextIsolation: true },
-    }));
-    anchor.setOpacity(0);
-    anchor.minimize();
-    const back = () => {
-      if (anchor.isDestroyed()) return;
-      anchor.minimize();
-      this.open();
-    };
-    anchor.on("restore", back);
-    anchor.on("close", (event) => {
-      if (this.quitting) return;
-      event.preventDefault();
-      this.choose("quit");
-    });
-  }
-  quit() {
-    this.quitting = true;
   }
   setToolTip(text) {
     this.tip = text;

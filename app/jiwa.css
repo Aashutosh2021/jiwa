@@ -127,6 +127,30 @@ aside button.selected {
   background: var(--hover);
   font-weight: 600;
 }
+#barToggle span {
+  margin-left: auto;
+  width: 30px;
+  height: 18px;
+  border-radius: 12px;
+  background: var(--muted);
+  padding: 3px;
+  transition: background 150ms;
+}
+#barToggle span::after {
+  content: "";
+  display: block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--bg);
+  transition: transform 150ms ease;
+}
+#barToggle[aria-pressed="true"] span {
+  background: var(--accent);
+}
+#barToggle[aria-pressed="true"] span::after {
+  transform: translateX(12px);
+}
 .theme {
   gap: 0;
   background: var(--hover);

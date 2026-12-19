@@ -1,6 +1,8 @@
 const { quickCommand } = require("./languages");
+const { splitCommand } = require("./jiwa-commands");
 const { shortcut } = require("./shortcuts");
-const { windowsApps } = require("./windows-apps");
+const { tabCommand, validateTab } = require("./browser-tabs");
+const { windowsApps, isWindowsApp } = require("./windows-apps");
 const windows = require("./window-control");
 const { fileActions, validateFile } = require("./task-files");
 const folders = ["desktop", "downloads", "documents", "pictures", "videos"];
@@ -33,7 +35,60 @@ const aliases = {
   "microsoft excel": "excel",
   "microsoft teams": "teams",
   "visual studio code": "vscode",
+  "android studio": "androidstudio",
+  "एंड्रॉयड स्टूडियो": "androidstudio",
+  "एंड्रॉइड स्टूडियो": "androidstudio",
+  "एंड्राइड स्टूडियो": "androidstudio",
+  "एंड्रॉयड studio": "androidstudio",
+  "android स्टूडियो": "androidstudio",
   "vs code": "vscode",
+  "vs-code": "vscode",
+  "v s code": "vscode",
+  "वी एस कोड": "vscode",
+  "वीएस कोड": "vscode",
+  "vs कोड": "vscode",
+  "वी एस code": "vscode",
+  "विजुअल स्टूडियो कोड": "vscode",
+  "command prompt": "cmd",
+  commandprompt: "cmd",
+  "windows command prompt": "cmd",
+  "command promt": "cmd",
+  "c m d": "cmd",
+  "cmd.exe": "cmd",
+  "कमांड प्रॉम्प्ट": "cmd",
+  "कमांड प्रॉम्पट": "cmd",
+  "कमांड प्रॉम्ट": "cmd",
+  "कमांड प्रॉम्प": "cmd",
+  "कमांड प्रोम्प्ट": "cmd",
+  सीएमडी: "cmd",
+  "सी एम डी": "cmd",
+  "ms paint": "paint",
+  mspaint: "paint",
+  "paint.exe": "paint",
+  "mspaint.exe": "paint",
+  "microsoft paint": "paint",
+  पेंट: "paint",
+  पेन्ट: "paint",
+  "एम एस पेंट": "paint",
+  "एमएस पेंट": "paint",
+  "windows terminal": "terminal",
+  टर्मिनल: "terminal",
+  "power shell": "powershell",
+  "windows powershell": "powershell",
+  "task manager": "taskmanager",
+  "snipping tool": "snippingtool",
+  "power point": "powerpoint",
+  "microsoft powerpoint": "powerpoint",
+  "microsoft outlook": "outlook",
+  "mozilla firefox": "firefox",
+  "brave browser": "brave",
+  "vlc media player": "vlc",
+  नोटपैड: "notepad",
+  "फाइल एक्सप्लोरर": "files",
+  "फ़ाइल एक्सप्लोरर": "files",
+  क्रोम: "chrome",
+  कैलकुलेटर: "calculator",
+  सेटिंग्स: "settings",
   finder: "files",
   "file explorer": "files",
   "system settings": "settings",
@@ -144,6 +199,40 @@ const chineseCommands = (language = "auto") =>
   ["auto", "zh", "zh-Hans", "zh-Hant"].includes(language);
 const arrows = { 左: "left", 右: "right", 上: "up", 下: "down" };
 
+// Only use this interpretation when the entire name resolves to an app.
+// Otherwise keep the original phrase for shortcuts and localized commands.
+function windowsLaunch(text) {
+  const clean = text.replace(/।$/u, "");
+  const request = clean
+    .replace(/\s+/g, " ")
+    .replace(
+      /^(?:(?:ab|bhai|please|zara|mujhe|mere liye|अब|भाई|ज़रा|मुझे|प्लीज)[, ]+)+/u,
+      "",
+    )
+    .replace(
+      /^(?:mere |apne |मेरे |अपने )?(?:system|computer|laptop|pc|सिस्टम|कंप्यूटर|लैपटॉप) (?:mein|me|pe|par|में|पर) /u,
+      "",
+    )
+    .replace(/,? please$/, "");
+  const app =
+    /^(.+?) (?:ko |को )?(?:kholo|khol ?(?:lo|do|de|dena|dijiye)|(?:open|start|launch) (?:karo|kar ?(?:do|de|lo|dena))|खोलो|खोल ?(?:दो|दे|लो|दीजिए)|खोलिए|ओपन (?:करो|कर ?(?:दो|दे|लो)))$/u.exec(
+      request,
+    );
+  if (app)
+    return (
+      "open " +
+      app[1]
+        .replace(/ ऐप$/u, "")
+        .replace(/^(?:google chrome|(?:गूगल )?क्रोम)$/u, "chrome")
+        .replace(/^कैलकुलेटर$/u, "calculator")
+    );
+  const start =
+    /^(?:open|start|launch|खोलो|ओपन करो) (.+?)(?: on my (?:pc|computer|system|laptop))?$/u.exec(
+      request,
+    );
+  if (start) return "open " + start[1];
+  return text;
+}
 function local(input, language, platform = process.platform) {
   input = require("./jiwa-commands").translateCommand(input, platform);
   const typed = /^type ([\s\S]+)$/i.exec(input.trimStart());
@@ -161,6 +250,10 @@ function local(input, language, platform = process.platform) {
     if (arrow) return { action: "press", text: arrows[arrow[1]] };
   }
   const text = spoken(input);
+  if (platform === "win32" || platform === "darwin") {
+    const tab = tabCommand(text);
+    if (tab) return tab;
+  }
   if (
     /^(?:save (?:a |the )?screenshot here|screenshot (?:yahan|yaha|idhar) (?:pe |par )?save (?:karo|kar do|kar de))$/.test(
       text,
@@ -185,7 +278,7 @@ function local(input, language, platform = process.platform) {
   )
     return { action: "attach_file" };
   if (platform !== "linux") {
-    const windowStep = windows.windowCommand(text);
+    const windowStep = windows.windowCommand(text, platform, appName);
     if (windowStep) return windowStep;
   }
   if (
@@ -196,7 +289,9 @@ function local(input, language, platform = process.platform) {
     return { action: "save_screenshot" };
   // "Open up Safari", "open the calculator app" and "open my pictures folder".
   const open =
-    /^open (?:up )?(?:(?:my|the) )?([a-z ]+?)(?: (app|folder))?$/.exec(text);
+    /^open (?:up )?(?:(?:my|the) )?([\p{L}\p{M}\d .()+&_-]+?)(?: (app|folder))?$/u.exec(
+      platform === "win32" ? windowsLaunch(text) : text,
+    );
   if (open) {
     const name = appName(open[1]);
     const kind = open[2];
@@ -204,7 +299,7 @@ function local(input, language, platform = process.platform) {
       (kind !== "app" && folders.includes(name)) ||
       (kind !== "folder" &&
         (Object.hasOwn(programs, name) ||
-          (platform === "win32" && windowsApps.includes(name))))
+          (platform === "win32" && isWindowsApp(name))))
     )
       return { action: "open", text: name };
   }
@@ -227,6 +322,14 @@ function local(input, language, platform = process.platform) {
   const record = /^record (\d+)(?: seconds?)?$/.exec(text);
   if (record) return { action: "record", seconds: +record[1] };
   return quickCommand(input, language);
+}
+
+// Keep the original casing and wording of the work after a spoken launch.
+// Recognition alone does not run anything.
+function launchRequest(input, language, platform = process.platform) {
+  const [head, remaining] = splitCommand(input);
+  const step = local(head, language, platform);
+  if (step?.action === "open") return { step, remaining };
 }
 
 // Resolve a short follow-up only after a successful local scroll. Never infer
@@ -261,6 +364,7 @@ class LocalCommands {
   }
 }
 const actions = [
+  "close_tab",
   ...windows.operations,
   ...fileActions,
   "open",
@@ -306,7 +410,7 @@ const tool = {
             text: {
               type: "string",
               description:
-                "For focus give words of a title from the open windows list. For window commands use a named app (" +
+                "For close_tab use current, others, right, left, all, last, index:2, count:3 or title:YouTube. For focus give words of a title from the open windows list. On Windows, open accepts exact installed Start menu names. For window commands use active for this window on Windows, or the requested app name, e.g. paint, androidstudio, or (" +
                 Object.keys(windows.apps).join(", ") +
                 "). For save_screenshot omit text or use desktop, documents, downloads, pictures or choose. For select_file give a basename or omit it for a picker. For gmail_compose provide one email address. Omit text for attach_file. Otherwise literal typing, label, shortcut or app name: " +
                 appNames.join(", "),
@@ -341,16 +445,28 @@ function validate(steps) {
     throw Error(`Expected 1–${maxSteps} actions`);
   for (const s of steps) {
     if (s?.action === "left_click") s.action = "click";
+    // Ctrl+F4 is a document/tab command. Only the guarded browser action
+    // may handle it, never the general-purpose key driver.
+    if (
+      s?.action === "press" &&
+      typeof s.text === "string" &&
+      /^(?:ctrl|primary)\+f4$/.test(normalizeShortcut(s.text))
+    ) {
+      s.action = "close_tab";
+      s.text = "current";
+    }
     if (!s || !actions.includes(s.action)) throw Error("Unsupported action");
     const { action: a, x, y, w, h } = s;
+    if (a === "close_tab") validateTab(s);
     if (fileActions.includes(a)) validateFile(s);
     if (windows.operations.includes(a)) {
-      if (
-        typeof s.text !== "string" ||
-        !Object.hasOwn(windows.apps, appName(s.text))
-      )
-        throw Error("Unsupported window target");
-      s.text = appName(s.text);
+      const target = windows.windowTarget(
+        s.text ?? s.target,
+        process.platform,
+        appName,
+      );
+      if (!target) throw Error("Unsupported window target");
+      s.text = target;
     }
     if (
       ["open", "type", "press", "label"].includes(a) &&
@@ -383,7 +499,11 @@ function validate(steps) {
     }
     if (a === "open") {
       const name = appName(s.text);
-      if (!appNames.includes(name)) throw Error("Unsupported app");
+      if (
+        !appNames.includes(name) &&
+        !(process.platform === "win32" && isWindowsApp(name))
+      )
+        throw Error("Unsupported app");
       s.text = name;
     }
     if (a === "press") {
@@ -416,6 +536,7 @@ function validate(steps) {
   return steps;
 }
 module.exports = {
+  launchRequest,
   chineseCommands,
   spoken,
   withoutCommandPrefix,

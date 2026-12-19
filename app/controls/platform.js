@@ -12,7 +12,8 @@ function macAdapter() {
     old.once("exit", () => clearTimeout(timeout));
   }
   function invoke(method, { signal, check, ...target }) {
-    if (signal.aborted || (!worker && method !== "snapshot")) return null;
+    if (signal.aborted || (!worker && !["snapshot", "tabs"].includes(method)))
+      return null;
     if (!worker) {
       worker = new Worker(require.resolve("./worker"), {
         env: {},
@@ -46,6 +47,7 @@ function macAdapter() {
   return {
     close,
     snapshot: (options) => invoke("snapshot", options),
+    tabs: (options) => invoke("tabs", options),
     matches: (options) => invoke("matches", options),
     press: (options) => invoke("press", options),
   };

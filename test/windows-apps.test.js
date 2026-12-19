@@ -3,6 +3,100 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { local, validate, tool } = require("../app/commands");
 const { openWindowsApp } = require("../app/windows-apps");
+const { launchRequest } = require("../app/commands");
+const { hostedConsole, checkOpened } = require("../app/open-check");
+
+test("exact spoken Windows app names and aliases resolve without OS search", () => {
+  for (const [text, name] of [
+    ["mere system mein command prompt khol de", "cmd"],
+    ["Jiwa, mere PC pe C M D open karo", "cmd"],
+    ["कमांड प्रॉम्प्ट खोल दो।", "cmd"],
+    ["मेरे सिस्टम में पेंट खोल दो", "paint"],
+    ["MS Paint ko open kar de", "paint"],
+    ["open Microsoft Paint", "paint"],
+    ["Launch Windows Terminal", "terminal"],
+    ["Open the task manager", "taskmanager"],
+    ["वी एस कोड खोलो", "vscode"],
+    ["V S Code kholo", "vscode"],
+    ["snipping tool open kar do", "snippingtool"],
+  ])
+    assert.deepEqual(
+      local(text, "auto", "win32"),
+      { action: "open", text: name },
+      text,
+    );
+  for (const s of [
+    "cmd mat kholo",
+    "open cmd /c notepad",
+    "don't open Paint",
+    "open paint.exe /x",
+    "please don't open cmd",
+    "command prompt kholna mat",
+    "C:\\Windows\\System32\\cmd.exe kholo",
+  ])
+    assert.equal(local(s, "auto", "win32"), undefined, s);
+  assert.deepEqual(
+    local("likho Paint kholo aur Chrome kholo", "auto", "win32"),
+    { action: "type", text: "Paint kholo aur Chrome kholo" },
+  );
+});
+
+test("compound launches preserve the remaining task as written", () => {
+  for (const input of [
+    "VS Code kholo aur ",
+    "Open VS Code, then ",
+    "VS Code khol ke ",
+    "VS Code open karke ",
+    "वी एस कोड खोलकर ",
+    "VS Code खोलो, ",
+  ]) {
+    const remaining =
+      'File MyTest.js banao aur usme "Hi and Bye" likho. Phir save karo.';
+    assert.deepEqual(
+      launchRequest(input + remaining, "auto", "win32"),
+      { step: { action: "open", text: "vscode" }, remaining },
+      input,
+    );
+  }
+  assert.equal(
+    launchRequest("type open Paint and type Hello", "auto", "win32"),
+    undefined,
+  );
+});
+
+test("Store names require unique packaged registrations and never accept paths", () => {
+  const { indexStoreApps } = require("../app/windows-apps");
+  const AppID = "Microsoft.WindowsAlarms_8wekyb3d8bbwe!App";
+  const apps = indexStoreApps([
+    { Name: "Clock", AppID },
+    { Name: "Duplicate", AppID },
+    { Name: "duplicate", AppID },
+    { Name: "App", AppID: "C:\\bad.exe" },
+    { Name: "Bad", AppID: AppID + " /q" },
+    { Name: "cmd", AppID },
+  ]);
+  assert.equal(apps.get("clock").id, AppID);
+  for (const key of ["duplicate", "app", "bad", "cmd"])
+    assert.ok(!apps.get(key));
+});
+
+test("a Terminal window alone cannot verify Command Prompt", async () => {
+  const id = "WindowsTerminal.exe";
+  for (const [title, ok] of [
+    ["C:\\Windows\\System32\\cmd.exe", true],
+    ["Command Prompt", true],
+    ["PowerShell", false],
+    ["Work", false],
+  ]) {
+    const result = await checkOpened("cmd", {
+      platform: "win32",
+      front: () => ({ id, console: hostedConsole(id, title) }),
+      timeout: 0,
+    });
+    assert.equal(result.ok, ok);
+  }
+  assert.equal(hostedConsole("chrome.exe", "Command Prompt"), undefined);
+});
 
 test("only Windows advertises and accepts these installed apps", () => {
   const names =
@@ -62,6 +156,34 @@ const env = {
   SystemRoot: "C:\\Windows",
   PATH: "C:\\Other",
 };
+test("Command Prompt uses an interactive console and cannot accept user arguments", async () => {
+  const started = [];
+  const opts = {
+    env,
+    exists: () => true,
+    consoleLaunch: (...args) => started.push(args),
+    run: assert.fail,
+  };
+  await openWindowsApp("cmd", opts);
+  assert.deepEqual(started, [
+    ["C:\\Windows\\System32\\cmd.exe", ["/d"], "C:\\Windows"],
+  ]);
+  await assert.rejects(openWindowsApp("cmd /c help", opts), /Unsupported app/);
+  assert.equal(started.length, 1);
+});
+test("Paint selects its registered package or legacy System32 executable", async () => {
+  for (const packaged of [true, false])
+    await openWindowsApp("paint", {
+      env,
+      exists: () => true,
+      installed: () => packaged,
+      run: packaged
+        ? launch("C:\\Windows\\explorer.exe", [
+            "shell:AppsFolder\\Microsoft.Paint_8wekyb3d8bbwe!App",
+          ])
+        : launch("C:\\Windows\\System32\\mspaint.exe"),
+    });
+});
 function launch(file, args = []) {
   return (actual, argv, options) => {
     assert.equal(actual, file);

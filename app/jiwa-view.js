@@ -137,6 +137,10 @@ function paint(d) {
         : "Text and screenshots · Local dictation")
     : "No API key required for built-in commands.";
   $("hotkey").textContent = d.shortcut || "Use the sidebar";
+  for (const button of all('[data-op="bar"]')) {
+    button.setAttribute("aria-pressed", String(!!d.barVisible));
+    button.title = d.barVisible ? "Hide floating bar" : "Show floating bar";
+  }
   $("review").textContent =
     "Approvals: " +
     ({

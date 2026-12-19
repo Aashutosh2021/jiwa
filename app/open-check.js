@@ -2,11 +2,24 @@
 // names we are sure of are listed. Anything else is unknown and not checked,
 // so a slow or unusual app is never reported as wrong.
 const { setTimeout: wait } = require("node:timers/promises");
+const { storeId, installedPath } = require("./windows-apps");
 
 // Windows: the executable of the foreground window, lower case.
 // macOS: the bundle identifier of the frontmost application.
 const expected = {
   win32: {
+    androidstudio: ["studio64.exe", "studio.exe"],
+    cmd: ["cmd.exe"],
+    powershell: ["powershell.exe"],
+    terminal: ["windowsterminal.exe"],
+    paint: ["mspaint.exe", "paint.exe"],
+    taskmanager: ["taskmgr.exe"],
+    snippingtool: ["snippingtool.exe", "screensketch.exe"],
+    powerpoint: ["powerpnt.exe"],
+    outlook: ["outlook.exe", "olk.exe"],
+    firefox: ["firefox.exe"],
+    brave: ["brave.exe"],
+    vlc: ["vlc.exe"],
     chrome: ["chrome.exe"],
     notes: ["notepad.exe"],
     notepad: ["notepad.exe"],
@@ -51,7 +64,46 @@ const expected = {
 const hosts = new Set(["applicationframehost.exe", "explorer.exe"]);
 
 function expects(name, platform = process.platform) {
-  return expected[platform]?.[name] || null;
+  const names = expected[platform];
+  return names && Object.hasOwn(names, name) ? names[name] : null;
+}
+function knownWindow(name, platform = process.platform) {
+  return !!(
+    expects(name, platform) ||
+    (platform === "win32" && (installedPath(name) || storeId(name)))
+  );
+}
+function matchesApp(name, app, platform = process.platform) {
+  if (!app?.id) return false;
+  const want = expects(name, platform);
+  if (want?.includes(app.id.toLowerCase())) return true;
+  if (platform !== "win32") return false;
+  if ((name === "cmd" || name === "powershell") && app.console === name)
+    return true;
+  if (app.packageId && app.packageId === storeId(name)) return true;
+  const file = installedPath(name);
+  return !!(
+    !want &&
+    file &&
+    app.executable?.toLowerCase() === file.toLowerCase()
+  );
+}
+// Windows 11 may host cmd and PowerShell in the same Terminal process.
+// A host alone never identifies a particular shell.
+function hostedConsole(id, title) {
+  if (!/^(?:windowsterminal|conhost|openconsole)\.exe$/i.test(id)) return;
+  if (
+    /^(?:Command Prompt|(?:[a-z]:\\windows\\system32\\)?cmd(?:\.exe)?)$/i.test(
+      title,
+    )
+  )
+    return "cmd";
+  if (
+    /^(?:Windows PowerShell|(?:[a-z]:\\windows\\system32\\windowspowershell\\v1\.0\\)?powershell\.exe)$/i.test(
+      title,
+    )
+  )
+    return "powershell";
 }
 
 // Resolves to null when the result can't be known, { ok: true } when the
@@ -73,7 +125,8 @@ async function checkOpened(
   },
 ) {
   const want = expects(name, platform);
-  if (!want) return null;
+  const packaged = platform === "win32" && storeId(name);
+  if (!knownWindow(name, platform)) return null;
   const own = new Set(
     [...self, before?.id].filter(Boolean).map((id) => String(id).toLowerCase()),
   );
@@ -81,11 +134,11 @@ async function checkOpened(
   let last = null;
   for (;;) {
     signal?.throwIfAborted();
-    const app = front();
+    const app = packaged ? front(platform, true) : front();
     const id = app?.id?.toLowerCase();
-    if (id && want.includes(id)) return { ok: true };
+    if (matchesApp(name, app, platform)) return { ok: true };
     // Jiwa's own windows and shared hosts are not an answer. Keep looking.
-    if (id && !own.has(id) && !(hosts.has(id) && !want.includes(id)))
+    if (id && !own.has(id) && !(hosts.has(id) && !want?.includes(id)))
       last = app;
     if (now() >= deadline) break;
     await sleep(interval, undefined, signal ? { signal } : undefined);
@@ -93,4 +146,10 @@ async function checkOpened(
   return last ? { ok: false, found: last.name || last.id } : null;
 }
 
-module.exports = { checkOpened, expects };
+module.exports = {
+  checkOpened,
+  expects,
+  hostedConsole,
+  knownWindow,
+  matchesApp,
+};

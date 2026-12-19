@@ -40,6 +40,7 @@ function needsReview(step) {
     "copy_region",
     "type",
     "close_window",
+    "close_tab",
     "save_screenshot",
   ].includes(step.action);
 }
@@ -51,6 +52,7 @@ const mutates = (s) =>
     "scroll",
     "open",
     "focus",
+    "close_tab",
     "gmail_compose",
     "attach_file",
     ...require("../window-control").operations,
@@ -129,7 +131,8 @@ class Guard {
     if (item?.number != null) return true;
     // Ask when a mistake would pay, send, delete, move or record something.
     if (mode === "matters") return !!kind;
-    if (mode === "clicks") return step.action.includes("click");
+    if (mode === "clicks")
+      return step.action.includes("click") || step.action === "close_tab";
     return true;
   }
   reset(keepAccess = false) {
@@ -389,7 +392,10 @@ class Guard {
     }
     // Windows binds Close to a specific native window and rechecks its
     // handle before posting SC_CLOSE. A moving page is still that window.
-    if (step.action === "close_window" && process.platform === "win32")
+    if (
+      step.action === "close_tab" ||
+      (step.action === "close_window" && process.platform === "win32")
+    )
       return { reviewed };
     // A target must still look as it did in the proposal after confirmation.
     // This also protects unlabelled controls and apps with no accessibility API.

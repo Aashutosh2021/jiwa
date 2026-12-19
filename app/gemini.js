@@ -1,16 +1,18 @@
 const WebSocket = require("ws");
 const { isDeepStrictEqual } = require("node:util");
 const { setTimeout: delay } = require("node:timers/promises");
-const { validate, local } = require("./commands");
+const { validate, local, launchRequest } = require("./commands");
 const { matchLabel, readWords } = require("./pointing");
 const { isLoud } = require("./speech");
 const { google, router } = require("./gemini-wire");
 const { liveModels } = require("./providers");
-const { operations: windowOps } = require("./window-control");
+const { operations: windowOps, windowTarget } = require("./window-control");
 const { missedClick } = require("./controls/guard");
 
 const jpeg = "data:image/jpeg;base64,";
 const frameInterval = 1000;
+const failedStep =
+  /^(?:That request|The \w+ step) did not work:|Another application is in front|could not verify|not in front/i;
 
 // Before the socket opens, a transport error says nothing about the API key.
 // Match only known codes. The error text can contain a credential or URL.
@@ -302,11 +304,13 @@ class Gemini {
     }
   }
   begin() {
+    this.feedbackUntil = 0;
     this.inputRun = 0;
     this.quietBlocks = null;
     this.turn?.controller.abort();
     const turn = (this.turn = {
       rounds: 0,
+      foreground: this.activeTarget?.("active"),
       reply: "",
       controller: new AbortController(),
     });
@@ -365,15 +369,35 @@ class Gemini {
       .replace(/[.!?]+$/, "")
       .trim();
     const step = local(text, this.language);
+    turn.launch =
+      step?.action === "open"
+        ? { step }
+        : !step
+          ? launchRequest(raw.trim(), this.language)
+          : null;
+    if (/\btabs?\b|टैब/i.test(text)) this.prepareTabs?.();
     turn.builtin =
+      step?.action === "open" ||
       step?.action === "scroll" ||
-      ["save_screenshot", "select_file", "attach_file"].includes(
+      ["close_tab", "save_screenshot", "select_file", "attach_file"].includes(
         step?.action,
       ) ||
       /^press space$/i.test(text) ||
       windowOps.includes(step?.action)
         ? step
         : null;
+    turn.afterLaunch = null;
+    if (turn.launch?.remaining && process.platform === "win32") {
+      const next = local(turn.launch.remaining, this.language);
+      if (
+        windowTarget(turn.launch.step.text) &&
+        ["snap_left", "snap_right"].includes(next?.action) &&
+        (next.text === "active" || next.text === turn.launch.step.text)
+      ) {
+        turn.builtin = turn.launch.step;
+        turn.afterLaunch = { action: next.action, text: turn.launch.step.text };
+      }
+    }
     turn.target = /^(?:point (?:at|to)|highlight) (?:the )?(.{1,120})$/i.exec(
       text,
     )?.[1];
@@ -421,6 +445,15 @@ class Gemini {
       if (!this.turn) this.begin();
     }
     const turn = this.turn;
+    // A short spoken result can arrive after the desktop request finishes.
+    // No new action is ever accepted in this audio-only interval.
+    if (!turn && this.streaming && performance.now() < this.feedbackUntil) {
+      if (e.audio?.length) {
+        for (const chunk of e.audio) this.playAudio?.(chunk);
+        this.feedbackUntil = performance.now() + 1500;
+      }
+      return;
+    }
     // Never let a frame, a greeting or a late response initiate desktop input.
     if (!turn || turn.preparing) return;
     if (e.transcript && this.streaming) {
@@ -460,10 +493,47 @@ class Gemini {
         return;
       }
       if (turn.pending) return;
+      // A model sometimes ends the response with "VS Code is open".
+      // Give it one fresh observation and the unfinished part, never replay
+      // an action. A question from the model should reach the user as-is.
+      const missingLaunch = !turn.rounds && turn.launch;
+      const missingWindow =
+        !turn.rounds && windowOps.includes(turn.builtin?.action);
+      const unfinished = missingLaunch || missingWindow || turn.remaining;
+      const asking = /[?？]/u.test(turn.reply);
+      if (unfinished && !turn.reminded && !asking) {
+        turn.reminded = true;
+        turn.reply = "";
+        turn.preparing = true;
+        const data = await this.screen.update(this.direct);
+        if (this.turn !== turn) return;
+        turn.preparing = false;
+        this.deadline(turn);
+        for (const message of this.wire.text(
+          missingWindow
+            ? "No window action was sent. Call desktop once with the requested window step or ask a short question if blocked. Requested step: " +
+                JSON.stringify(turn.builtin)
+            : missingLaunch
+              ? "No app action was sent. Use desktop to open the requested app, then inspect the screen before continuing. Ask a short question if blocked. App and remaining user instructions: " +
+                JSON.stringify(turn.launch)
+              : "The app launch was only the first step. Inspect the new screen. Continue the remaining request, or ask one specific question if blocked. Remaining user request: " +
+                JSON.stringify(turn.remaining),
+          data,
+        ))
+          this.send(message);
+        return;
+      }
       turn.controller.abort();
       this.turn = null;
       clearTimeout(this.timer);
-      const reply = turn.reply.trim();
+      const reply =
+        !asking && missingWindow
+          ? "The window didn't change. Which app should I use?"
+          : !asking && missingLaunch
+            ? "I couldn't open the app. What is its exact name?"
+            : turn.remaining && !asking
+              ? "The app step finished, but the rest is not verified. What should I work on inside the app?"
+              : turn.reply.trim();
       if (this.streaming && !turn.rounds && !reply && !turn.audible) {
         if (this.missed) this.missed();
         else this.done("Didn’t catch that. Try again?");
@@ -479,6 +549,25 @@ class Gemini {
     this.renew = false;
     this.disconnect();
     this.connect().catch((err) => this.fail(err.message));
+  }
+  finishTools(results, spoken) {
+    if (spoken) {
+      this.feedbackUntil = performance.now() + 6000;
+      results = results.map((r, i) =>
+        i !== 0
+          ? r
+          : {
+              ...r,
+              response: {
+                ...r.response,
+                instruction:
+                  "Desktop control has ended. In the user's language say only one short result or clarification question. No further actions or tool calls.",
+              },
+            },
+      );
+    }
+    for (const message of this.wire.results(results, null, !spoken))
+      this.send(message);
   }
   async execute(turn, calls) {
     if (calls.every((c) => this.seen.has(c.id))) return;
@@ -511,8 +600,9 @@ class Gemini {
       this.renewIfIdle();
       return;
     }
+    const opening = !turn.rounds && turn.launch;
     const ids = new Set();
-    const batches = calls.map((c) => {
+    for (const c of calls) {
       if (
         c.name !== "desktop" ||
         typeof c.id !== "string" ||
@@ -522,20 +612,78 @@ class Gemini {
       )
         throw Error("Invalid Gemini Live tool call.");
       ids.add(c.id);
-      // An exact spoken close request identifies the app. Never pass a
-      // generic Alt+F4 keystroke to whichever app happens to be focused.
-      const steps = c.args?.steps;
-      if (
-        turn.builtin?.action === "close_window" &&
-        Array.isArray(steps) &&
-        steps.length === 1 &&
-        steps[0]?.action === "press" &&
-        typeof steps[0].text === "string" &&
-        /^alt\s*\+\s*f4$/i.test(steps[0].text)
-      )
+    }
+    const decline = (message) => {
+      for (const id of ids) this.seen.add(id);
+      const answers = calls.map((c) => ({
+        id: c.id,
+        name: c.name,
+        response: { output: "No input sent. " + message },
+      }));
+      this.finishTools(answers, this.streaming && this.liveFeedback?.());
+      this.turn = null;
+      turn.controller.abort();
+      clearTimeout(this.timer);
+      this.done(message);
+      this.renewIfIdle();
+    };
+    const proposed = (c) => {
+      // The exact user-named app is authoritative. An early click, Win+R,
+      // or an invalid app alias must not reach the pre-launch desktop.
+      if (opening) return validate([opening.step]);
+      if (turn.builtin?.action === "close_tab") return validate([turn.builtin]);
+      if (windowOps.includes(turn.builtin?.action))
         return validate([turn.builtin]);
       return validate(c.args?.steps);
-    });
+    };
+    let batches;
+    try {
+      batches = calls.map(proposed);
+    } catch (error) {
+      if (
+        error.message === "Unsupported action" &&
+        calls.some((c) =>
+          c.args?.steps?.some?.((s) =>
+            ["drag", "move_window", "snap_window"].includes(s?.action),
+          ),
+        )
+      )
+        return decline("Which window should I move, and to which side?");
+      if (!/^Unsupported (app|shortcut|window target)$/.test(error.message))
+        throw error;
+      if (error.message === "Unsupported window target")
+        return decline(
+          "Which window should I use? Bring it to the front and say ‘this window’.",
+        );
+      // Reject the whole group before input. Give the model one chance to
+      // pick a visible control or clarify, without disconnecting the mic.
+      if (turn.rejectedTool)
+        return decline(
+          error.message === "Unsupported app"
+            ? "What is the app called in the Start menu?"
+            : "Which button or menu should I use?",
+        );
+      turn.rejectedTool = true;
+      turn.rounds += calls.length;
+      turn.toolTurn = this.direct;
+      for (const id of ids) this.seen.add(id);
+      const output =
+        "No input was sent. Use the exact supported app name or click the matching visible control instead. Do not use Run or type shell commands. If the target is ambiguous, ask one short question.";
+      const results = calls.map((c) => ({
+        id: c.id,
+        name: c.name,
+        response: { output },
+      }));
+      if (!this.screen.previous?.startsWith(jpeg))
+        return decline("Which app or control should I use?");
+      for (const msg of this.wire.results(
+        results,
+        this.screen.previous.slice(jpeg.length),
+      ))
+        this.send(msg);
+      this.deadline(turn);
+      return;
+    }
     if (!this.screen.previous && this.streaming && this.screen.reading) {
       await this.screen.reading;
       if (this.turn !== turn || turn.pending) return;
@@ -602,6 +750,20 @@ class Gemini {
         }
         const skip = repeat || (i > 0 && single);
         let input = steps;
+        // "This window" after a verified launch refers to the new window.
+        // For a standalone command it refers to the foreground at speech time.
+        const expected = turn.launchWindow ?? turn.foreground;
+        if (
+          !skip &&
+          expected !== undefined &&
+          input.some(
+            (s) => s.text === "active" && windowOps.includes(s.action),
+          ) &&
+          (!expected || expected !== this.activeTarget("active"))
+        )
+          return decline(
+            "The active window changed. Which window should I use?",
+          );
         if (!skip && turn.target && turn.reading) {
           const point = await turn.reading;
           if (this.turn !== turn) return;
@@ -610,9 +772,46 @@ class Gemini {
               { action: "label", text: turn.target, ...point },
             ]);
         }
-        const output = skip
+        if (
+          !skip &&
+          turn.remaining &&
+          turn.launchWindow !== undefined &&
+          input.some((s) => !["wait", "open", "focus"].includes(s.action)) &&
+          (!turn.launchWindow ||
+            this.activeTarget(turn.launch.step.text) !== turn.launchWindow)
+        ) {
+          return decline(
+            "The target window changed. Which window should I continue in?",
+          );
+        }
+        let output = skip
           ? "This action already ran. The duplicate was skipped. Stop and wait for a new request."
           : await this.act(input);
+        if (this.turn !== turn) return;
+        const failed = failedStep.test(output || "");
+        if (turn.afterLaunch && !skip && !failed) {
+          if (this.activeTarget?.(opening.step.text) == null)
+            output =
+              "Could not verify the opened window. Which window should I move?";
+          else output = await this.act(validate([turn.afterLaunch]));
+          if (this.turn !== turn) return;
+        } else if (opening?.remaining && !turn.afterLaunch && !failed) {
+          turn.remaining = opening.remaining;
+          turn.launchWindow = this.activeTarget?.(opening.step.text);
+          output =
+            (output || "App action sent.") +
+            "\nOnly the launch was attempted. Check that " +
+            opening.step.text +
+            " is ready. Use the new image to continue all remaining steps of the user's request: " +
+            JSON.stringify(turn.remaining);
+        } else if (
+          !skip &&
+          !failed &&
+          !String(output || "").includes(missedClick) &&
+          input.some((s) => !["wait", "move"].includes(s.action))
+        ) {
+          turn.remaining = null;
+        }
         const missed =
           typeof output === "string" && output.includes(missedClick);
         // A moved button can have the same label on the refreshed screen.
@@ -631,9 +830,13 @@ class Gemini {
           missed ||
           input.some(
             (s) =>
-              ["gmail_compose", "select_file", "attach_file"].includes(
-                s.action,
-              ) ||
+              [
+                "open",
+                "focus",
+                "gmail_compose",
+                "select_file",
+                "attach_file",
+              ].includes(s.action) ||
               (s.action === "save_screenshot" && s.text === "choose") ||
               s.effect === "send",
           );
@@ -644,28 +847,37 @@ class Gemini {
           response: { output: output || "Executed" },
         });
       }
-      // The app already knows when an exact one-step request is complete.
-      // Acknowledge it without asking the model to act or narrate again.
+      // A verified local action is finished. Don't hold up the next spoken
+      // request while an optional spoken acknowledgement is generated.
       if (single) {
-        for (const message of this.wire.results(results, null, true))
-          this.send(message);
+        const spoken =
+          this.streaming &&
+          this.liveFeedback?.() &&
+          !turn.audible &&
+          (turn.builtin?.action === "open" ||
+            windowOps.includes(turn.builtin?.action));
+        this.finishTools(results, spoken);
         this.turn = null;
         turn.controller.abort();
         clearTimeout(this.timer);
         const output = results[0].response.output;
-        if (/^(That request|The \w+ step) did not work:/.test(output)) {
+        if (failedStep.test(output)) {
           this.done(output.split(" Look at the new screenshot")[0]);
           this.renewIfIdle();
           return;
         }
-        if (this.streaming && !turn.audible) this.acknowledge?.();
+        if (this.streaming && !turn.audible && !spoken) this.acknowledge?.();
         this.done(
           turn.target
             ? "Marked · " + turn.target
-            : windowOps.includes(turn.builtin?.action) ||
-                ["save_screenshot", "select_file", "attach_file"].includes(
-                  turn.builtin?.action,
-                )
+            : turn.afterLaunch ||
+                windowOps.includes(turn.builtin?.action) ||
+                [
+                  "close_tab",
+                  "save_screenshot",
+                  "select_file",
+                  "attach_file",
+                ].includes(turn.builtin?.action)
               ? results[0].response.output
               : "Done",
         );
@@ -687,6 +899,7 @@ class Gemini {
     }
   }
   barge() {
+    this.feedbackUntil = 0;
     this.stopAudio?.();
     if (!this.turn) return;
     this.turn.controller.abort();
@@ -696,6 +909,7 @@ class Gemini {
     this.done("Listening…");
   }
   interrupt() {
+    this.feedbackUntil = 0;
     this.stopAudio?.();
     this.turn?.controller.abort();
     this.cancel();
@@ -708,6 +922,7 @@ class Gemini {
     }
   }
   disconnect({ keepDeadline = false } = {}) {
+    this.feedbackUntil = 0;
     this.inputRun = 0;
     this.quietBlocks = null;
     clearTimeout(this.timeout);

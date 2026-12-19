@@ -4,6 +4,9 @@ const fs = require("node:fs"),
   path = require("node:path"),
   os = require("node:os");
 const delay = require("node:timers/promises").setTimeout;
+const tabs = process.argv.includes("--tabs");
+const editor = process.argv.includes("--editor");
+const snap = process.argv.includes("--snap");
 require("electron").dialog.showErrorBox = (title, text) => {
   console.error(title, text);
   app.exit(1);
@@ -22,7 +25,7 @@ fs.writeFileSync(
   JSON.stringify({
     provider: "gemini",
     models: { gemini: "gemini-4-live" },
-    reviewMode: "matters",
+    reviewMode: tabs || editor || snap ? "never" : "matters",
     localVoice: false,
     autoListen: false,
     spaceShortcuts: true,
@@ -33,6 +36,7 @@ fs.writeFileSync(
 process.env.GEMINI_API_KEY = "test-only";
 const mod = require("../app/gemini");
 const requests = [];
+let checkChrome, outcome;
 let client,
   blocks = 0;
 mod.Gemini = class extends mod.Gemini {
@@ -42,6 +46,27 @@ mod.Gemini = class extends mod.Gemini {
       observe: undefined,
       act: async (steps) => {
         requests.push(steps);
+        if (snap) {
+          assert.equal(steps.length, 1);
+          assert.ok(["snap_left", "snap_right"].includes(steps[0].action));
+          checkSnap();
+          outcome = await callbacks.act(steps);
+          return outcome;
+        }
+        if (editor) {
+          assert.equal(steps.length, 1);
+          assert.ok(["open", "type"].includes(steps[0].action));
+          return callbacks.act(steps);
+        }
+        if (tabs) {
+          checkChrome();
+          assert.deepEqual(
+            steps.map((s) => s.action),
+            ["close_tab"],
+          );
+          outcome = await callbacks.act(steps);
+          return outcome;
+        }
         if (steps.length === 1 && steps[0].action === "save_screenshot")
           return callbacks.act(steps);
         return "Done";
@@ -81,6 +106,8 @@ async function tapSpace() {
   await delay(85);
   sample.pressed = false;
 }
+let checkSnap;
+const editorTest = editor && require("./check-editor-task")(dir);
 require("../app/main");
 (async () => {
   const hub = await until(() => find("jiwa.html"));
@@ -130,6 +157,64 @@ require("../app/main");
   );
 
   const barJS = (x) => bar.webContents.executeJavaScript(x);
+  if (snap) {
+    await require("./check-paint-snap")(async (phase, phrase, check) => {
+      checkSnap = check;
+      outcome = null;
+      await client.receive({ spoken: true, transcript: phrase });
+      const request = { action: "snap_right", text: "Unsupported window name" };
+      await client.receive({
+        calls: [{ id: phase, name: "desktop", args: { steps: [request] } }],
+      });
+      console.log(phase, outcome);
+      assert.equal(outcome, "Window on the " + phase);
+    });
+    await js("pilot.send('stop')");
+    return app.exit(0);
+  }
+  if (editor) {
+    await editorTest(client, requests);
+    await js("pilot.send('stop')");
+    return app.exit(0);
+  }
+  if (tabs) {
+    hub.minimize();
+    const driver = require("../app/native");
+    const click = driver.click;
+    driver.click = (...args) => {
+      checkChrome();
+      click(...args);
+    };
+    driver.key = () => {
+      throw Error("Unexpected keyboard input");
+    };
+    const phrases = {
+      current: "ye tab band karo",
+      "index:2": "close the second tab",
+      "count:2": "do tabs band karo",
+      others: "baaki sab tabs band kar do",
+      all: "saare tabs band kar do",
+    };
+    await require("./check-browser-tabs")(16, async (text, check) => {
+      checkChrome = check;
+      outcome = null;
+      await client.receive({ spoken: true, transcript: phrases[text] });
+      await client.receive({
+        calls: [
+          {
+            id: text,
+            name: "desktop",
+            args: { steps: [{ action: "press", text: "Ctrl+F4" }] },
+          },
+        ],
+      });
+      assert.match(outcome || "", /^Closed /);
+      return outcome;
+    });
+    await js("pilot.send('stop')");
+    console.log("Gemini transcript to real tab clicks passed.");
+    return app.exit(0);
+  }
   const originalInterrupt = client.interrupt.bind(client);
   client.interrupt = () => {
     console.log("Interruption", {

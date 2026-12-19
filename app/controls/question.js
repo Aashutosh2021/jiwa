@@ -82,7 +82,10 @@ function question(
       "Opensky can’t read what this button does. Check the picture first.",
     );
   };
-  if (action === "close_window") {
+  if (action === "close_tab") {
+    title = "Close browser tabs (" + step.text + ")?";
+    details = "Check for unsaved work. Jiwa will click the tab close button.";
+  } else if (action === "close_window") {
     title = "Close the " + step.text + " window?";
     details = "Check for unsaved work. Jiwa will not force quit.";
   } else if (action === "save_screenshot") {

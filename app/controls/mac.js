@@ -1,5 +1,5 @@
 // Worker only. AX identities are retained locally. No window titles, field
-// contents, AXValue attributes or native pointers leave this adapter.
+// contents or native pointers leave this adapter.
 const { randomUUID } = require("node:crypto");
 const { cleanName } = require("./map");
 
@@ -75,6 +75,8 @@ function createAdapter(lib) {
   const arrayType = bind("unsigned long CFArrayGetTypeID(void)")();
   const stringType = bind("unsigned long CFStringGetTypeID(void)")();
   const booleanType = bind("unsigned long CFBooleanGetTypeID(void)")();
+  const numberType = bind("unsigned long CFNumberGetTypeID(void)")();
+  const getNumber = bind("bool CFNumberGetValue(void *, int, _Out_ int *)");
   const valueType = bind("unsigned long AXValueGetTypeID(void)")();
   const utf8 = 0x08000100;
 
@@ -122,11 +124,12 @@ function createAdapter(lib) {
     saved = undefined;
   }
 
-  function run(target, press, signal) {
+  function run(target, press, signal, tabRequest) {
     const reading = target === null;
     const fail = reading ? null : false;
     const previousSnapshot = saved;
-    const deadline = performance.now() + (reading ? 160 : 240);
+    const deadline =
+      performance.now() + (tabRequest ? 425 : reading ? 160 : 240);
     const owned = [],
       keys = new Map();
     function check() {
@@ -280,6 +283,102 @@ function createAdapter(lib) {
         return { role: canonical, name, ...box };
       }
 
+      if (tabRequest) {
+        // A separate worker retains identities between tab observations.
+        // Never follow an AXWebArea into the site's own controls.
+        const childrenOf = (el) => {
+          const list = copy(children, el, key("AXChildren"), 0, 256);
+          if (!list || type(list) !== arrayType) return [];
+          return Array.from({ length: count(list) }, (_, i) => at(list, i));
+        };
+        const roleOf = (el) =>
+          pid(el) === owner && !timeout(el, 0.04)
+            ? string(copy(attribute, el, key("AXRole")))
+            : "";
+        const queue = [win];
+        const items = [];
+        const center = (el, verify) => {
+          const [pos, size, hidden, enabled] = read(
+            el,
+            "AXPosition",
+            "AXSize",
+            "AXHidden",
+            "AXEnabled",
+          );
+          const box = bounds(pos, size);
+          if (!box || flag(hidden) || flag(enabled) === false) return null;
+          const p = [
+            Math.floor(box.x + box.width / 2),
+            Math.floor(box.y + box.height / 2),
+          ];
+          return !verify || hitControl(el, ...p) ? p : null;
+        };
+        for (const node of queue) {
+          const group = node !== win && roleOf(node) === "AXTabGroup";
+          for (const el of childrenOf(node)) {
+            const role = roleOf(el);
+            if (
+              ["AXGroup", "AXToolbar", "AXTabGroup", "AXSplitGroup"].includes(
+                role,
+              ) &&
+              queue.length < 128
+            )
+              queue.push(el);
+            if (
+              !group ||
+              !["AXTab", "AXRadioButton", "AXTabButton"].includes(role)
+            )
+              continue;
+            const old =
+              current && saved.items.find((item) => equal(item.el, el));
+            const id = old?.control.id ?? randomUUID();
+            const [title, desc, selected, value] = read(
+              el,
+              "AXTitle",
+              "AXDescription",
+              "AXSelected",
+              "AXValue",
+            );
+            let active = flag(selected) ?? flag(value);
+            if (active === null && value && type(value) === numberType) {
+              const number = [0];
+              if (getNumber(value, 9, number)) active = number[0] === 1;
+            }
+            const probe = tabRequest.probe === id;
+            const row = {
+              id,
+              name: string(title) || string(desc),
+              selected: active === true,
+              header: center(el, probe && tabRequest.header),
+              close: null,
+            };
+            for (const button of childrenOf(el)) {
+              if (roleOf(button) !== "AXButton") continue;
+              const [sub, label, name] = read(
+                button,
+                "AXSubrole",
+                "AXDescription",
+                "AXTitle",
+              );
+              if (
+                string(sub) === "AXCloseButton" ||
+                /^(?:close(?: tab)?|टैब बंद करें|बंद करें)$/i.test(
+                  string(label) || string(name),
+                )
+              )
+                row.close = center(button, probe && !tabRequest.header);
+            }
+            items.push({ el, control: row });
+          }
+          if (items.length) break;
+        }
+        if (!stillFocused()) return null;
+        const id = current ? saved.id : randomUUID();
+        dispose();
+        saved = { owner, id, win: retain(win), items };
+        for (const item of items) retain(item.el);
+        return { window: id, tabs: items.map((item) => item.control) };
+      }
       if (!reading) {
         if (!current || saved.used || target?.window !== saved.id) return false;
         const item = saved.items.find(({ control }) =>
@@ -354,6 +453,7 @@ function createAdapter(lib) {
   }
   return {
     snapshot: ({ signal } = {}) => run(null, false, signal),
+    tabs: (options) => run(null, false, options.signal, options),
     matches: (target) => run(target ?? {}, false, target?.signal),
     press: (target) => run(target ?? {}, true, target?.signal),
     dispose,

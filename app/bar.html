@@ -52,10 +52,22 @@
           aria-label="Stop"
           hidden
         ></button>
+        <button
+          id="hideBar"
+          type="button"
+          class="rnd"
+          title="Hide floating bar"
+          aria-label="Hide floating bar"
+        ></button>
       </form>
       <section id="sheet" hidden></section>
       <section id="settings" hidden></section>
     </main>
+    <div id="barHint" hidden>
+      <div class="surface" role="status">
+        <kbd></kbd><span>Show / hide bar</span>
+      </div>
+    </div>
     <div id="live" class="sr" role="status"></div>
     <script src="i18n.js"></script>
     <script src="ai.js"></script>

@@ -221,6 +221,311 @@ test(
     }
   },
 );
+test(
+  "Gemini prepares on partial speech but closes only the requested tabs once",
+  { skip: process.platform === "linux" },
+  async (t) => {
+    let prepared = false;
+    const { bot, actions, errors } = setup(t, "gemini", {
+      prepareTabs: () => {
+        prepared = true;
+      },
+    });
+    await start(bot);
+    bot.streaming = true;
+    bot.screen.previous = blue;
+    await bot.receive({ spoken: true, transcript: "baaki sab tabs" });
+    assert.equal(prepared, true);
+    assert.equal(actions.length, 0);
+    await bot.receive({ spoken: true, transcript: " band kar do" });
+    assert.equal(actions.length, 0);
+    await bot.receive({
+      calls: ["ctrl+f4", "ctrl+w", "alt+f4"].map((text) => ({
+        id: text,
+        name: "desktop",
+        args: { steps: [{ action: "press", text }] },
+      })),
+    });
+    assert.deepEqual(actions, [[{ action: "close_tab", text: "others" }]]);
+    assert.deepEqual(errors, []);
+    assert.equal(bot.turn, null);
+  },
+);
+const desktopCall = (id, ...steps) => ({
+  id,
+  name: "desktop",
+  args: { steps },
+});
+test(
+  "Gemini uses the exact app in spoken requests even with unsupported tool arguments",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const { bot, actions, errors } = setup(t);
+    await start(bot);
+    bot.streaming = true;
+    bot.screen.previous = blue;
+    for (const [transcript, name] of [
+      ["Command Prompt khol do", "cmd"],
+      ["पेंट खोलो", "paint"],
+    ]) {
+      await bot.receive({ spoken: true, transcript });
+      assert.ok(bot.turn);
+      await bot.receive({
+        calls: [
+          desktopCall(
+            name,
+            { action: "open", text: "bad.exe" },
+            { action: "press", text: "F9" },
+          ),
+        ],
+      });
+      assert.equal(bot.turn, null);
+    }
+    assert.deepEqual(actions, [
+      [{ action: "open", text: "cmd" }],
+      [{ action: "open", text: "paint" }],
+    ]);
+    assert.deepEqual(errors, []);
+  },
+);
+test(
+  "a longer VS Code request observes the new window and prompts again only for unfinished work",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const { bot, actions, answers, errors } = setup(t);
+    const ws = await start(bot);
+    bot.streaming = true;
+    bot.screen.previous = blue;
+    bot.screen.frame = async () => red;
+    await bot.receive({ spoken: true, transcript: "VS Code kholo" });
+    await bot.receive({
+      spoken: true,
+      transcript: " aur usme Test42.txt mein Hello likho",
+    });
+    assert.equal(actions.length, 0);
+    await bot.receive({
+      calls: [
+        desktopCall(
+          "launch",
+          { action: "press", text: "win+r" },
+          { action: "type", text: "premature" },
+        ),
+        desktopCall("extra", { action: "click", x: 45, y: 22 }),
+      ],
+    });
+    assert.deepEqual(actions, [[{ action: "open", text: "vscode" }]]);
+    assert.equal(bot.screen.previous, red);
+    assert.match(JSON.stringify(ws.sent.at(-1)), /Test42\.txt/);
+    await bot.receive({ done: true });
+    await bot.receive({ delta: "VS Code is open.", done: true });
+    assert.equal(answers.length, 0);
+    assert.match(JSON.stringify(ws.sent.at(-1)), /Test42\.txt/);
+    await bot.receive({
+      calls: [desktopCall("write", { action: "type", text: "Hello" })],
+    });
+    await bot.receive({ done: true });
+    await bot.receive({ delta: "Typed Hello", done: true });
+    assert.deepEqual(answers, ["Typed Hello"]);
+    assert.deepEqual(actions.at(-1), [{ action: "type", text: "Hello" }]);
+    assert.equal(actions.length, 2);
+    assert.deepEqual(errors, []);
+  },
+);
+test(
+  "a multi-step request can move the newly opened window, not the previous foreground",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    let handle = 1;
+    const { bot, actions, answers } = setup(t, "gemini", {
+      activeTarget: () => handle,
+    });
+    await start(bot);
+    await bot.ask("Open Notepad and move it left and show the File menu");
+    handle = 2;
+    await bot.receive({
+      calls: [desktopCall("open", { action: "open", text: "notepad" })],
+    });
+    await bot.receive({
+      calls: [desktopCall("snap", { action: "snap_left", text: "active" })],
+    });
+    assert.deepEqual(actions, [
+      [{ action: "open", text: "notepad" }],
+      [{ action: "snap_left", text: "active" }],
+    ]);
+    assert.deepEqual(answers, []);
+  },
+);
+test("a focus change after launch blocks typing in an unrelated window", async (t) => {
+  let window = 11;
+  const { bot, actions, answers } = setup(t, "gemini", {
+    activeTarget: () => window,
+  });
+  await start(bot);
+  await bot.ask("Open Notepad and type hello");
+  await bot.receive({
+    calls: [desktopCall("open", { action: "open", text: "notepad" })],
+  });
+  window = 12;
+  await bot.receive({
+    calls: [desktopCall("type", { action: "type", text: "hello" })],
+  });
+  assert.equal(actions.length, 1);
+  assert.match(answers[0], /Which window/);
+});
+test("unsupported app or shortcut asks for clarification without disconnecting or partially applying a batch", async (t) => {
+  const { bot, actions, answers, errors } = setup(t);
+  const ws = await start(bot);
+  await bot.ask("Can you help me with the editor?");
+  await bot.receive({
+    calls: [
+      desktopCall(
+        "bad",
+        { action: "click", x: 40, y: 20 },
+        { action: "press", text: "f12" },
+      ),
+    ],
+  });
+  assert.match(JSON.stringify(ws.sent.at(-1)), /No input was sent/);
+  await bot.receive({
+    calls: [
+      desktopCall("unknown", { action: "open", text: "C:\\untrusted.exe" }),
+    ],
+  });
+  assert.match(answers[0], /Start menu/);
+  assert.deepEqual(actions, []);
+  assert.deepEqual(errors, []);
+  assert.equal(ws.readyState, 1);
+  await bot.ask("open notepad");
+  await bot.receive({
+    calls: [desktopCall("corrected", { action: "open", text: "notepad" })],
+  });
+  assert.equal(actions.length, 1);
+});
+test("a verbal promise without an app action prompts once and never claims success", async (t) => {
+  const { bot, actions, answers } = setup(t);
+  const ws = await start(bot);
+  await bot.ask("open notepad");
+  await bot.receive({ delta: "Opening it now.", done: true });
+  assert.match(JSON.stringify(ws.sent.at(-1)), /No app action was sent/);
+  await bot.receive({ delta: "Done", done: true });
+  assert.equal(answers.length, 1);
+  assert.match(answers[0], /couldn't open/);
+  assert.equal(actions.length, 0);
+  assert.equal(bot.turn, null);
+});
+test("a specific question about a file reaches the user immediately", async (t) => {
+  const { bot, actions, answers } = setup(t);
+  await start(bot);
+  await bot.ask("Open Notepad and edit my file");
+  await bot.receive({
+    calls: [desktopCall("file", { action: "open", text: "notepad" })],
+  });
+  await bot.receive({ done: true });
+  await bot.receive({ delta: "Which file should I edit?", done: true });
+  assert.deepEqual(answers, ["Which file should I edit?"]);
+  assert.equal(actions.length, 1);
+});
+test(
+  "exact spoken snap targets override an unsupported app, with interruptible spoken feedback",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const audio = [];
+    const { bot, actions, errors } = setup(t, "gemini", {
+      liveFeedback: () => true,
+      activeTarget: () => 2,
+      playAudio: (chunk) => audio.push(chunk),
+    });
+    const ws = await start(bot);
+    bot.streaming = true;
+    bot.screen.previous = blue;
+    await bot.receive({
+      spoken: true,
+      transcript: "bhai is window ko utha karke ",
+    });
+    await bot.receive({ spoken: true, transcript: "left side mein laga do" });
+    assert.equal(actions.length, 0);
+    await bot.receive({
+      calls: [desktopCall("a", { action: "snap_right", text: "bad.exe" })],
+    });
+    assert.deepEqual(actions, [[{ action: "snap_left", text: "active" }]]);
+    assert.equal(bot.turn, null);
+    assert.equal(
+      ws.sent.at(-1).toolResponse.functionResponses[0].parts,
+      undefined,
+    );
+    await bot.receive({
+      audio: [Buffer.alloc(500)],
+      calls: [desktopCall("late", { action: "close_window", text: "paint" })],
+    });
+    assert.equal(actions.length, 1);
+    assert.equal(audio.length, 1);
+    await bot.receive({ started: true });
+    await bot.receive({ audio: [Buffer.alloc(500)] });
+    assert.equal(audio.length, 1);
+    assert.deepEqual(errors, []);
+  },
+);
+test(
+  "a promised snap without a tool call gets one retry, never a false success",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const { bot, actions, answers } = setup(t, "gemini", {
+      activeTarget: () => 7,
+    });
+    const ws = await start(bot);
+    await bot.ask("Snap Paint left");
+    await bot.receive({ done: true, delta: "Done" });
+    assert.match(JSON.stringify(ws.sent.at(-1)), /No window action was sent/);
+    await bot.receive({ done: true, delta: "Finished" });
+    assert.equal(actions.length, 0);
+    assert.match(answers[0], /window didn't change/);
+  },
+);
+test(
+  "open and snap uses the verified app, once, without awaiting a second model request",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const { bot, actions } = setup(t, "gemini", { activeTarget: () => 7 });
+    await start(bot);
+    await bot.ask("Paint kholo aur usko right side mein laga do");
+    await bot.receive({
+      calls: [
+        desktopCall("a", { action: "press", text: "win+r" }),
+        desktopCall("b", { action: "snap_right", text: "not listed" }),
+      ],
+    });
+    assert.deepEqual(actions, [
+      [{ action: "open", text: "paint" }],
+      [{ action: "snap_right", text: "paint" }],
+    ]);
+    assert.equal(bot.turn, null);
+  },
+);
+test(
+  "a window switch or unknown app asks for clarification and keeps the connection alive",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    let active = 1;
+    const { bot, actions, answers, errors } = setup(t, "gemini", {
+      activeTarget: () => active,
+    });
+    const ws = await start(bot);
+    await bot.ask("Snap this window left");
+    active = 2;
+    await bot.receive({
+      calls: [desktopCall("a", { action: "snap_left", text: "active" })],
+    });
+    await bot.ask("move the mystery app");
+    await bot.receive({
+      calls: [desktopCall("b", { action: "snap_left", text: "unknown.exe" })],
+    });
+    assert.deepEqual(actions, []);
+    assert.equal(answers.length, 2);
+    assert.ok(answers.every((x) => x.includes("?")));
+    assert.deepEqual(errors, []);
+    assert.equal(ws.readyState, 1);
+  },
+);
 test("Gemini keeps a multi-step screenshot and Gmail task active across fresh observations", async (t) => {
   const { bot, actions, errors } = setup(t);
   await start(bot);

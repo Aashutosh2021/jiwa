@@ -132,6 +132,20 @@ const joiner =
 function splitCommand(s) {
   const command = s.trim().replace(prefix, "");
   if (/^(?:type|likho|लिखो|type karo) /i.test(command)) return [command];
+  // A spoken "khol ke" joins the launch to the work inside the app.
+  // Keep the rest intact, including source code, punctuation and case.
+  const linked =
+    /^(.{1,85}?)\s+(?:khol ?ke|khol ?kar|open kar ?ke|खोल ?के|खोलकर|ओपन कर ?के)[, ]+(?:aur |फिर |और )?(.+)$/isu.exec(
+      command,
+    );
+  if (linked && !joiner.test(linked[1]))
+    return [linked[1] + " kholo", linked[2]];
+  const separated =
+    /^((?:(?:open|launch|start) [^,।\n]{1,75}?|[^,।\n]{1,75}? (?:kholo|khol (?:do|de|lo)|open karo|खोलो|खोल (?:दो|दे|लो))))(?:[,।]\s*|\.\s+|\s+(?=usme(?:in)? |uske andar |उसमें |उसके अंदर ))(?!(?:and |aur |then |phir |फिर |और ))(.+)$/isu.exec(
+      command,
+    );
+  if (separated && !joiner.test(separated[1]) && !/^\s/.test(separated[2]))
+    return [separated[1], separated[2]];
   const at = joiner.exec(command);
   if (!at || !at.index) return [command];
   const rest = command.slice(at.index + at[0].length).trim();

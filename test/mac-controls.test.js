@@ -50,6 +50,11 @@ function fixture(t) {
     AXUIElementGetTypeID: () => "object",
     CFArrayGetTypeID: () => "array",
     CFBooleanGetTypeID: () => "boolean",
+    CFNumberGetTypeID: () => "number",
+    CFNumberGetValue: (v, _, out) => {
+      out[0] = v;
+      return true;
+    },
     CFStringGetTypeID: () => "string",
     AXValueGetTypeID: () => "value",
     CFBooleanGetValue: (flag) => flag.valueOf(),
@@ -126,6 +131,32 @@ function target(ax) {
   return { window, control: controls[0] };
 }
 
+test("macOS binds a close button to its browser tab and rejects an overlay or a web tab", (t) => {
+  const ax = fixture(t);
+  const close = { ...ax.button, AXTitle: "Close tab" };
+  const tab = {
+    ...ax.button,
+    AXRole: "AXRadioButton",
+    AXValue: 1,
+    AXTitle: "Jiwa",
+    AXChildren: [close],
+  };
+  const group = { ...ax.button, AXRole: "AXTabGroup", AXChildren: [tab] };
+  ax.win.AXChildren = [
+    { ...ax.button, AXRole: "AXWebArea", AXChildren: [group] },
+    group,
+  ];
+  const first = ax.tabs({});
+  assert.equal(first.tabs.length, 1);
+  assert.equal(first.tabs[0].selected, true);
+  const probe = first.tabs[0].id;
+  ax.overlay = close;
+  assert.deepEqual(ax.tabs({ probe }), first);
+  ax.overlay = ax.button;
+  assert.equal(ax.tabs({ probe }).tabs[0].close, null);
+  ax.win.AXChildren.pop();
+  assert.equal(ax.tabs({}).tabs.length, 0);
+});
 test("macOS returns stable opaque IDs and absolute logical coordinates", (t) => {
   const ax = fixture(t);
   const first = target(ax);

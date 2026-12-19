@@ -139,6 +139,7 @@ function createRunner({
         await pause(220);
         continue;
       }
+      if (a === "close_tab") throw Error("Closing tabs needs the desktop app.");
       if (a === "focus")
         throw Error("Switching windows needs the desktop app.");
       if (a === "wait") {

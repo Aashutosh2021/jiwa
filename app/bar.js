@@ -5,6 +5,10 @@ const wave = new Wave($("wave"));
 $("gear").append(draw("gear"));
 $("go").append(draw("mic"));
 $("stop").append(draw("stop"));
+$("hideBar").append(draw("close"));
+$("hideBar").onclick = () => sky.send("hide");
+const barHint = $("barHint");
+let hintTimer;
 
 let prefs,
   // What the bar is doing. Only the main process changes it, except for a
@@ -57,14 +61,32 @@ function resize(width, height) {
   size = { width, height };
   sky.send("resize", width, height);
 }
+function shortcutHint(keys) {
+  clearTimeout(hintTimer);
+  if (!keys?.length) {
+    if (barHint.hidden) return;
+    barHint.hidden = true;
+    // Immediately release the transparent strip under the bar to clicks.
+    resize(size.width, panel.offsetHeight);
+  } else {
+    if (mode !== "idle" || !$("settings").hidden || !$("sheet").hidden) return;
+    barHint.querySelector("kbd").textContent = keys.join(" + ");
+    barHint.hidden = false;
+    hintTimer = setTimeout(() => shortcutHint(null), 2000);
+  }
+  fit();
+}
 function fit() {
   const width = wantedWidth();
   panel.style.width = width + "px";
-  const height = panel.offsetHeight;
+  const height = panel.offsetHeight + barHint.offsetHeight;
   if (!height) return;
   resize(Math.max(width, size.width), Math.max(height, size.height));
   clearTimeout(shrink);
-  shrink = setTimeout(() => resize(width, panel.offsetHeight || height), 430);
+  shrink = setTimeout(
+    () => resize(width, panel.offsetHeight + barHint.offsetHeight),
+    430,
+  );
 }
 new ResizeObserver(fit).observe(panel);
 // Long pages scroll inside the sheet, so the bar stays in reach.
@@ -99,6 +121,7 @@ function refresh() {
   $("rec").hidden = !recording;
   $("wave").hidden = mode !== "listening" || quiet;
   $("gear").hidden = !idle || !!prefs?.wayland;
+  $("hideBar").hidden = !idle || running || !!prefs?.wayland;
   $("carry").hidden = mode !== "paused";
   $("mark").hidden = !["working", "done"].includes(mode);
   $("mark").className = "st " + (mode === "done" ? "ok" : "go");
@@ -116,6 +139,8 @@ function refresh() {
   $("go").setAttribute("aria-label", $("go").title);
   if (mode === "listening" && !quiet) wave.start();
   else wave.stop();
+  if (!idle || running || typed || !$("settings").hidden || !$("sheet").hidden)
+    shortcutHint(null);
   fit();
 }
 function show(next, text = "") {
@@ -550,6 +575,9 @@ function record(seconds) {
 }
 sky.on("ui", async (name, data) => {
   switch (name) {
+    case "barHint":
+      shortcutHint(data);
+      break;
     case "prepare":
       closeSettings();
       closeSheet();

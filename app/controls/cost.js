@@ -186,6 +186,7 @@ function cost(step, { item, app, platform = process.platform } = {}) {
   const found = [];
   const { action } = step;
   if (action === "record") found.push("record");
+  if (action === "close_tab") found.push("unknown");
   if (declared.includes(step.effect)) found.push(step.effect);
   if (action === "click" || action === "double_click") {
     if (named(step.target) === "send") found.push("send");
