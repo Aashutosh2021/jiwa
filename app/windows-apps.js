@@ -243,6 +243,7 @@ async function openWindowsApp(
     installed = registered,
     run = spawn,
     consoleLaunch = launchConsole,
+    browserURL,
   } = {},
 ) {
   if (!isWindowsApp(name)) throw Error("Unsupported app");
@@ -255,6 +256,18 @@ async function openWindowsApp(
       candidates.push(path.join(root, relative));
   };
   const args = [...(app.args || [])];
+  if (browserURL !== undefined) {
+    if (
+      !["brave", "firefox", "edge"].includes(name) ||
+      typeof browserURL !== "string" ||
+      !(
+        browserURL === "about:blank" ||
+        /^https:\/\/[a-z0-9.-]+\/[a-z0-9./_-]*$/i.test(browserURL)
+      )
+    )
+      throw Error("Invalid browser workspace.");
+    args.push(name === "firefox" ? "-new-window" : "--new-window", browserURL);
+  }
   if (app.id) {
     try {
       if (installed(app.id.split("!")[0])) add(env.SystemRoot, "explorer.exe");

@@ -1773,3 +1773,43 @@ test("a wait or a missing tool is not completion of an unknown command", async (
   await bot.receive({ delta: "I clicked it.", done: true });
   assert.match(answers[1], /No desktop action/);
 });
+
+test("Live waits for speech end when a later fragment can negate an early command", async (t) => {
+  const { bot, actions, answers } = setup(t);
+  await start(bot);
+  bot.streaming = true;
+  bot.screen.previous = blue;
+  await bot.receive({ started: true });
+  await bot.receive({ spoken: true, transcript: "open Chrome" });
+  await bot.receive({
+    calls: [desktopCall("premature", { action: "open", text: "chrome" })],
+  });
+  assert.deepEqual(actions, []);
+  await bot.receive({ spoken: true, transcript: " mat kholo" });
+  await bot.receive({ spoken: true, ended: true });
+  assert.deepEqual(actions, []);
+  assert.deepEqual(answers, ["No action taken."]);
+});
+test("one finished local request consumes duplicate pending packets once", async (t) => {
+  let count = 0;
+  const { bot, actions } = setup(t, "gemini", {
+    desktopRequest: (text) =>
+      text === "new tab" ? { kind: "new_tab" } : undefined,
+    performDesktop: async () => {
+      count++;
+      return "New tab opened";
+    },
+  });
+  await start(bot);
+  bot.streaming = true;
+  bot.screen.previous = blue;
+  await bot.receive({ started: true });
+  await bot.receive({ spoken: true, transcript: "new tab" });
+  const calls = [desktopCall("deferred", { action: "click", target: "Save" })];
+  await bot.receive({ calls });
+  assert.equal(count, 0);
+  await bot.receive({ spoken: true, ended: true, calls });
+  await bot.receive({ calls });
+  assert.equal(count, 1);
+  assert.deepEqual(actions, []);
+});

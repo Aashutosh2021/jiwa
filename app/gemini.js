@@ -348,6 +348,7 @@ class Gemini {
     this.timer = setTimeout(
       expire,
       local?.kind === "plan" ||
+        local?.kind === "studio" ||
         local?.kind === "workspace" ||
         local?.kind === "resume"
         ? 120000
@@ -458,6 +459,8 @@ class Gemini {
       return this.renewIfIdle();
     }
     if (e.cost != null) this.cost?.(e.cost);
+    if (e.started && this.direct) this.collecting = true;
+    if (e.ended && this.direct) this.collecting = false;
     if (e.started) this.speaking = true;
     if (
       e.started ||
@@ -521,7 +524,27 @@ class Gemini {
       }
       this.deadline(turn);
     }
+    // Explicit activity markers take precedence over an early model call.
+    // The final transcript may cancel or correct a command already recognized.
+    if (this.direct && this.streaming && this.collecting && !turn.rounds) {
+      if (e.calls?.length)
+        turn.deferred = (turn.deferred || []).concat(e.calls).slice(0, 41);
+      if (e.done) turn.deferredDone = true;
+      return;
+    }
+    if (turn.deferred) {
+      const batch = turn.deferred.concat(e.calls || []);
+      delete turn.deferred;
+      if (!turn.heard?.trim()) turn.declined = true;
+      return this.execute(turn, [
+        ...new Map(batch.map((c) => [c.id, c])).values(),
+      ]);
+    }
     if (e.calls?.length) return this.execute(turn, e.calls);
+    if (turn.deferredDone) {
+      delete turn.deferredDone;
+      e = { ...e, done: true };
+    }
     if (e.done) {
       // Native NON_BLOCKING tools close the originating model turn before
       // generating a follow-up. The router folds the calls into response.done.
@@ -665,12 +688,10 @@ class Gemini {
       output = error.message || "Could not complete that request.";
     }
     if (this.turn !== turn) return;
-    const recall = ["recall", "answer"].includes(turn.desktop.kind);
-    const verified =
-      !failed &&
-      !/[?]|couldn't|could not|no visible|^paused|^cancelled|^name a different|^stopped at|^incomplete|^the target moved|instead of/i.test(
-        output,
-      );
+    const recall =
+      ["recall", "answer"].includes(turn.desktop.kind) ||
+      (turn.desktop.kind === "studio" && turn.desktop.op !== "run");
+    const verified = !failed && !require("./task-plan").uncertain(output);
     if (calls.length)
       this.finishTools(
         calls.map((c, i) => ({
@@ -696,7 +717,10 @@ class Gemini {
     clearTimeout(this.timer);
     this.done(
       output,
-      recall && !failed && !output.startsWith("I don't have")
+      recall &&
+        !failed &&
+        !turn.desktop.also &&
+        !output.startsWith("I don't have")
         ? "reply"
         : verified
           ? "done"
@@ -1099,6 +1123,7 @@ class Gemini {
     this.done("Listening…");
   }
   interrupt() {
+    this.collecting = false;
     this.feedbackUntil = 0;
     this.stopAudio?.();
     this.turn?.controller.abort();

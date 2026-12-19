@@ -111,6 +111,20 @@ class ContextMemory {
       }
     }
   }
+  search(term) {
+    const query = excerpt(term).toLowerCase();
+    if (!query) return;
+    const found = [...this.recent()]
+      .reverse()
+      .find(
+        (entry) =>
+          entry.question &&
+          [entry.question, entry.answer].some((s) =>
+            s?.toLowerCase().includes(query),
+          ),
+      );
+    if (found) return [found.question, found.answer].filter(Boolean).join("\n");
+  }
   describe() {
     if (!this.persist) return "";
     const pairs = this.recent()

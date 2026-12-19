@@ -342,6 +342,16 @@ function correctedLaunch(input, language, platform = process.platform) {
 function declinedAction(input) {
   const words = spoken(input).replace(/^(?:jiwa|bhai|please)[, ]+/, "");
   if (/^(?:type|likho|लिखो|write|dictate)\s/i.test(words)) return false;
+  // Inspect the whole request before splitting. Quoted dictation is data.
+  const clauses = words.split(
+    /(?:^|[,; ]+)(?:type|likho|लिखो|write|dictate)\s/iu,
+  )[0];
+  if (
+    /(?:^|[\s,;])(?:don't|don’t|do not|never|not|mat|nahi|nahin|मत|नहीं)\s+(?:open|launch|start|close|click|play|send|share|post|pay|buy|publish|attach|schedule|remember|research|resume|run|arrange|delete|search|minimi[sz]e|move|split|tile|turn|activate|enable|disable|kholo|karo|kar|chalao|lagao|bhejo|खोलो|करो|भेजो)(?:\s|$)/iu.test(
+      clauses,
+    )
+  )
+    return true;
   return (
     /^(?:do not|don['’]?t|never) (?:open|launch|start|click|close|send|delete|type|arrange|tile|move|swap|undo|split|scroll|put|snap|restore)\b/i.test(
       words,

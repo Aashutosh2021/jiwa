@@ -1,6 +1,7 @@
 const $ = (id) => document.getElementById(id),
   all = (q) => document.querySelectorAll(q);
 const icons = {
+  tasks: "M4 6l2 2 4-4M4 16l2 2 4-4M13 6h8M13 16h8",
   home: "M3 10 12 3 21 10V21H15V14H9V21H3Z",
   mic: "M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0ZM5 10a7 7 0 0 0 14 0M12 17v4",
   link: "M9 14l6-6M7 10l-2 2a5 5 0 0 0 7 7l2-2M10 7l2-2a5 5 0 0 1 7 7l-2 2",
@@ -106,12 +107,17 @@ $("upgrade").onclick = () => {
 $("daily").onchange = () => action("daily", $("daily").checked);
 function paint(d) {
   paintUpdate(d);
+  if (d.studio) paintTasks(d.studio);
   const plan = d.planProgress;
   $("taskPlan").hidden = !plan;
   if (plan) {
     $("planIndex").textContent =
-      (plan.stopped ? "Stopped · " : plan.running ? "Step " : "Done · ") +
-      plan.index +
+      (plan.stopped
+        ? "Stopped · Confirmed "
+        : plan.running
+          ? "Step "
+          : "Done · ") +
+      (plan.stopped ? plan.completed : plan.index) +
       " / " +
       plan.total;
     $("planAction").textContent = plan.title;
@@ -411,7 +417,8 @@ $("sound").onchange = () => action("sound", $("sound").checked);
 mode();
 $("speak").onchange = () => action("speak", $("speak").checked);
 $("forgetMemory").onclick = async () => {
-  if (await action("forgetMemory")) toast("Local conversation memory cleared.");
+  if (await action("forgetMemory"))
+    toast("Conversation memory, routines and preferences cleared.");
 };
 for (const id of [
   "spaceShortcuts",
@@ -445,4 +452,187 @@ document.querySelector("form").onsubmit = async (e) => {
 document.onkeydown = (e) => {
   if (e.key === "Escape" && !dialog.open) action("stop");
 };
+const studioAction = (op, data = {}) => action("studio", { op, ...data });
+function jobHint() {
+  const reminder = $("jobKind").value === "remind";
+  $("jobTopic").placeholder = reminder
+    ? "What should I remind you about?"
+    : "What should I look up?";
+  $("taskHelp").textContent = reminder
+    ? "Choose a local time. Keep Jiwa open for notifications."
+    : "Only the topic goes to Wikipedia and Wikidata. Leave the time blank to start now. Keep Jiwa open for scheduled tasks.";
+  $("jobAdd").textContent = reminder
+    ? "Set reminder"
+    : $("jobAt").value
+      ? "Schedule"
+      : "Research now";
+}
+$("jobKind").onchange = $("jobAt").oninput = jobHint;
+jobHint();
+$("jobAdd").onclick = async () => {
+  const when = $("jobAt").value;
+  const at = when ? new Date(when).getTime() : undefined;
+  if (when && !Number.isFinite(at)) return toast("Choose a valid time.");
+  if (
+    await studioAction($("jobKind").value, { text: $("jobTopic").value, at })
+  ) {
+    $("jobAt").value = $("jobTopic").value = "";
+    jobHint();
+  }
+};
+for (const [button, op, name, text] of [
+  ["savePhrase", "save", "phrase", "steps"],
+  ["saveFact", "remember", "factKey", "factText"],
+]) {
+  $(button).onclick = async () => {
+    if (await studioAction(op, { name: $(name).value, text: $(text).value }))
+      $(name).value = $(text).value = "";
+  };
+}
+function node(parent, tag, text, style) {
+  const el = document.createElement(tag);
+  if (style) el.className = style;
+  if (text) el.textContent = text;
+  parent.append(el);
+  return el;
+}
+function control(parent, title, fn) {
+  const btn = node(parent, "button", title);
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      await fn();
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
+function renderJob(el, j) {
+  const { id, status } = j;
+  const expanded = el.querySelector("details")?.open;
+  el.replaceChildren();
+  const line = node(el, "div", "", "workRow");
+  node(line, "b", j.text);
+  node(
+    line,
+    "span",
+    status === "working" ? "Checking sources · " + j.checked + "/2" : status,
+    "jobState",
+  );
+  node(
+    el,
+    "small",
+    (j.type === "remind" ? "Reminder" : "Research") +
+      " · " +
+      new Date(j.at).toLocaleString(),
+  );
+  if (j.items.length) {
+    const details = node(el, "details");
+    details.open = !!expanded;
+    node(details, "summary", j.items.length + " source excerpts");
+    for (const item of j.items) {
+      node(details, "b", item.title + " · " + item.source);
+      node(details, "p", item.body);
+      node(details, "small", item.url);
+    }
+  }
+  const buttons = node(el, "div", "", "workRow");
+  if (["ready", "partial"].includes(status)) {
+    control(buttons, "Save report", () => studioAction("report", { id }));
+    control(buttons, "Save slides", () => studioAction("slides", { id }));
+  }
+  if (
+    j.type === "research" &&
+    ["partial", "unavailable", "interrupted", "missed"].includes(status)
+  )
+    control(buttons, "Try again", () => studioAction("retry", { id }));
+  control(
+    buttons,
+    ["working", "scheduled"].includes(status) ? "Cancel" : "Remove",
+    () => studioAction("remove", { id }),
+  );
+  if (j.document) {
+    node(el, "p", "Saved in Documents · " + j.document.name);
+    const row = node(el, "div", "", "workRow");
+    const to = node(row, "input");
+    to.type = "email";
+    to.placeholder = "Recipient for attached file";
+    to.setAttribute("aria-label", "Email recipient");
+    control(row, "Save email draft", () =>
+      studioAction("draft", { id, to: to.value.trim() }),
+    );
+    node(
+      el,
+      "small",
+      j.email
+        ? "Unsent in Documents · " + j.email
+        : "Saves an unsent .eml file in Documents. Review it in your mail app.",
+    );
+  }
+}
+let savedKey;
+function paintTasks(data) {
+  const { jobs, routines, facts, suggestions } = data;
+  $("taskStorage").textContent = data.storageError
+    ? "Device storage unavailable. New changes only last for this session."
+    : data.persist
+      ? "Saved on this device with encryption. Exported files in Documents are separate."
+      : "Session only. Device encryption unavailable.";
+  const count = jobs.filter((j) =>
+    ["working", "due", "missed", "interrupted"].includes(j.status),
+  ).length;
+  $("taskCount").hidden = !count;
+  $("taskCount").textContent = count;
+  // Repaint individual jobs. Other tasks may finish while a recipient is being typed.
+  const list = $("jobList");
+  for (const el of Array.from(list.children))
+    if (!jobs.some((j) => j.id === el.dataset.job)) el.remove();
+  jobs.forEach((job, i) => {
+    let el = list.children[i];
+    if (el?.dataset.job !== job.id) {
+      el = document.createElement("div");
+      el.dataset.job = job.id;
+      list.insertBefore(el, list.children[i] || null);
+    }
+    const key = [job.status, job.checked, job.document?.name, job.email].join(
+      "/",
+    );
+    if (el.dataset.key !== key) {
+      renderJob(el, job);
+      el.dataset.key = key;
+    }
+  });
+  const key = JSON.stringify([routines, facts, suggestions]);
+  if (key === savedKey) return;
+  savedKey = key;
+  $("suggested").replaceChildren();
+  for (const text of suggestions)
+    control($("suggested"), "Use repeated command · " + text, () => {
+      $("steps").value = text;
+      $("phrase").focus();
+    });
+  for (const [container, items, routine] of [
+    ["savedPhrases", routines, true],
+    ["savedFacts", facts, false],
+  ]) {
+    const area = $(container);
+    area.replaceChildren();
+    for (const { name, text } of items) {
+      const row = node(area, "div", "", "workRow savedRow");
+      const title = node(row, "div");
+      node(title, "b", name);
+      node(title, "p", text);
+      if (routine)
+        control(row, "Run", () => action("send", "run routine " + name));
+      control(row, "Edit", () => {
+        $(routine ? "phrase" : "factKey").value = name;
+        $(routine ? "steps" : "factText").value = text;
+        $(routine ? "steps" : "factText").focus();
+      });
+      control(row, "Remove", () =>
+        studioAction(routine ? "deleteRoutine" : "deleteFact", { name }),
+      );
+    }
+  }
+}
 action("state");

@@ -125,7 +125,7 @@ function layoutRequest(input, platform = process.platform) {
         both: /(?:^| )(?:both|dono|दोनों) /u.test(text),
       };
   }
-  if (list.length < 2 || list.length > 4) return;
+  if (list.length < 2 || list.length > 9) return;
   const names = [];
   const sides = [];
   for (const part of list) {

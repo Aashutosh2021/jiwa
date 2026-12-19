@@ -2,6 +2,8 @@ const { setTimeout: wait } = require("node:timers/promises");
 const apps = {
   chrome: ["chrome.exe", "Google Chrome"],
   edge: ["msedge.exe", "Microsoft Edge"],
+  brave: ["brave.exe", "Brave Browser"],
+  firefox: ["firefox.exe", "Firefox"],
   notepad: ["notepad.exe", "TextEdit"],
   calculator: ["calculatorapp.exe", "Calculator"],
   files: ["explorer.exe", "Finder"],
@@ -316,7 +318,10 @@ function windowsBackend() {
       );
     }
     if (app === "files" && cls !== "CabinetWClass") return false;
-    if (["chrome", "edge"].includes(app) && cls !== "Chrome_WidgetWin_1")
+    if (
+      ["chrome", "edge", "brave"].includes(app) &&
+      cls !== "Chrome_WidgetWin_1"
+    )
       return false;
     return matchesApp(
       app,
@@ -363,6 +368,10 @@ function windowsBackend() {
     return {
       id: h,
       save,
+      measure() {
+        verify();
+        return iconic(h) ? null : read(h);
+      },
       async move(box, check) {
         verify();
         if (iconic(h) || zoomed(h)) {

@@ -31,6 +31,28 @@ function noTranscript(client) {
 // Only local speech can wait this long, because it knows the words by then and
 // doesn't keep a finished command waiting.
 const thinkingBlocks = 45;
+function suspicious(text, audio) {
+  if (!text || /^(?:type|write|dictate|likho|लिखो)\s/iu.test(text.trim()))
+    return false;
+  const words = text
+    .trim()
+    .toLowerCase()
+    .replace(/[.,!?।]/gu, "")
+    .split(/\s+/);
+  if (words.length >= 4 && /^(.{2,48}?)(?: \1){3,}$/.test(words.join(" ")))
+    return true;
+  if (
+    words.length < 10 ||
+    typeof audio !== "string" ||
+    !audio.startsWith("data:audio/wav;base64,")
+  )
+    return false;
+  const header = Buffer.from(audio.slice(22, 86), "base64");
+  if (header.length < 44 || header.toString("ascii", 0, 4) !== "RIFF")
+    return false;
+  const seconds = header.readUInt32LE(40) / header.readUInt32LE(28);
+  return seconds > 0 && words.length > Math.max(10, seconds * 8 + 2);
+}
 class Speech {
   constructor(start, submit, prepare, rate = 24000) {
     this.rate = rate;
@@ -84,9 +106,11 @@ class Speech {
       // A timed-out clip already used the full Whisper budget. Other failures
       // get one more try.
       if (error && (last || error.cause?.name === "TimeoutError")) throw error;
-      if (text || last) return text;
+      if ((text || last) && !suspicious(text, audio)) return text;
     }
-    return this.recognize(audio, signal);
+    const text = await this.recognize(audio, signal);
+    signal.throwIfAborted();
+    return suspicious(text, audio) ? "" : text;
   }
   // Turn what was said so far into text, on this computer only.
   hear(last) {
@@ -116,7 +140,13 @@ class Speech {
     if (!pending.settled || pending.stale) return;
     const { text, error, last } = pending;
     if (text) {
-      if (this.complete(text)) this.end(true);
+      if (
+        !/(?:^|\s)(?:then|and|aur|phir|lekin|but|nahi|mat|और|फिर|मत)[,.!। ]*$/iu.test(
+          text,
+        ) &&
+        this.complete(text)
+      )
+        this.end(true);
     } else if (last || error?.cause?.name === "TimeoutError") this.end();
     else this.hear(true);
   }
@@ -195,4 +225,4 @@ class Speech {
     }
   }
 }
-module.exports = { Speech, wave, isLoud, noTranscript };
+module.exports = { Speech, wave, isLoud, noTranscript, suspicious };

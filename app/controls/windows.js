@@ -31,10 +31,11 @@ using System.Windows.Automation;
 
 public sealed class ControlInfo {
   public string id, role, name;
+  public bool? selected;
   public double x, y, width, height;
 
   public bool Same(ControlInfo other) {
-    return other != null && id == other.id && role == other.role && name == other.name &&
+    return other != null && selected == other.selected && id == other.id && role == other.role && name == other.name &&
       x == other.x && y == other.y && width == other.width && height == other.height;
   }
 }
@@ -200,7 +201,17 @@ public sealed class ActiveWindow {
     // Never cache Name across the tree or inspect text/value patterns.
     string name = element.Current.Name;
     if (String.IsNullOrWhiteSpace(name) || name.Length > 96) return null;
+    bool? state = null;
+    if (role == "switch" || role == "checkbox") {
+      object toggle = element.GetCurrentPropertyValue(TogglePattern.ToggleStateProperty, true);
+      if (toggle is ToggleState && (ToggleState)toggle != ToggleState.Indeterminate)
+        state = (ToggleState)toggle == ToggleState.On;
+    } else if (role == "tab" || role == "radio") {
+      object selected = element.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true);
+      if (selected is bool) state = (bool)selected;
+    }
     return new ControlInfo {
+      selected = state,
       id = Identity(element, info.ProcessId.ToString()), role = role, name = name,
       x = box.X, y = box.Y, width = box.Width, height = box.Height
     };
@@ -421,7 +432,9 @@ function item(value) {
     height < 1
   )
     return null;
-  return { id, name, role, x, y, width, height };
+  const result = { id, name, role, x, y, width, height };
+  if (typeof value.selected === "boolean") result.selected = value.selected;
+  return result;
 }
 
 function snapshotData(value) {

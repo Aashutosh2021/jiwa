@@ -94,6 +94,10 @@ function google(key, model, preferences) {
         resume: e.sessionResumptionUpdate,
         renew: !!e.goAway,
         started: e.voiceActivity?.type === "ACTIVITY_START",
+        ended:
+          e.voiceActivity?.type === "ACTIVITY_END" ||
+          content?.inputTranscription?.finished === true ||
+          undefined,
         spoken:
           e.voiceActivity?.type === "ACTIVITY_END" ||
           !!content?.inputTranscription?.text?.trim(),

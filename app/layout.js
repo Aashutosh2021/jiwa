@@ -29,7 +29,22 @@ function cells(area, count, flip = false, split = Math.floor(area.width / 2)) {
   if (count === 2) return [a, b];
   if (count === 3) return [a, top(b), bottom(b)];
   if (count === 4) return [top(a), top(b), bottom(a), bottom(b)];
-  throw Error("Choose two to four different apps.");
+  if (Number.isInteger(count) && count >= 5 && count <= 9) {
+    const rows = Math.ceil(count / 3);
+    return Array.from({ length: count }, (_, i) => {
+      const r = Math.floor(i / 3),
+        cols = Math.min(3, count - 3 * r);
+      const col = flip ? cols - 1 - (i % 3) : i % 3;
+      const at = (size, k, n) => Math.floor((size * k) / n);
+      return {
+        x: x + at(width, col, cols),
+        y: y + at(height, r, rows),
+        width: at(width, col + 1, cols) - at(width, col, cols),
+        height: at(height, r + 1, rows) - at(height, r, rows),
+      };
+    });
+  }
+  throw Error("Choose two to nine different windows.");
 }
 
 // Fixed-size windows are fine if they fit their cell. Some apps, e.g. Paint,
@@ -63,7 +78,22 @@ async function arrange(entries, area, flip, check) {
       }
     }
     await check();
-    if (ok) return;
+    if (ok) {
+      // A later window can force an earlier one to resize. Check actual
+      // placement again after all windows have been moved.
+      for (const [i, entry] of entries.entries()) {
+        if (!entry.measure) continue;
+        await check();
+        const rect = await entry.measure();
+        if (rect?.minimized || !fits(rect, boxes[i]))
+          throw Error(
+            "A window resized after placement. The layout was not confirmed.",
+          );
+      }
+      await check();
+      return;
+    }
+    if (entries.length > 4) break;
     if (low > high) break;
     boxes = cells(
       area,
@@ -127,7 +157,12 @@ class Layouts {
     const entries = [];
     let names = fresh ? request.apps : previous.names;
     if (kind === "workspace") {
-      cells(area, request.slots.length);
+      const regions = cells(area, request.slots.length);
+      if (
+        request.slots.length > 4 &&
+        regions.some((r) => r.width < 320 || r.height < 210)
+      )
+        throw Error("Not enough screen space for that many windows.");
       names = request.slots.map((s) => s.site || s.app);
       // Bind existing apps before launching sites so a new Chrome window
       // cannot be mistaken for the original Chrome app slot.
@@ -137,12 +172,30 @@ class Layouts {
       for (const [i, s] of request.slots.entries()) {
         await check();
         ctx.progress?.(i + 1, request.slots.length, names[i]);
-        entries.push(
-          bound[i] ||
-            (s.site
-              ? await siteWindow(s.site, ctx)
-              : await resolveWindow(s.app, ctx)),
-        );
+        try {
+          entries.push(
+            bound[i] ||
+              (s.site
+                ? await siteWindow(s.site, ctx, s.browser || request.browser)
+                : await resolveWindow(s.app, ctx)),
+          );
+        } catch (e) {
+          if (
+            /^(Cancelled|Paused|Action cancelled)/.test(e.message) ||
+            e.name === "AbortError"
+          )
+            throw e;
+          throw Error(
+            "Incomplete · " +
+              i +
+              "/" +
+              names.length +
+              " windows identified. Could not verify " +
+              names[i] +
+              ". " +
+              e.message,
+          );
+        }
       }
     } else if (kind === "reposition") {
       const ordered = reposition(previous, request);
@@ -153,8 +206,8 @@ class Layouts {
       entries.push(...(await ctx.group(request.app)));
       if (request.both && entries.length !== 2)
         return "Which two windows should I use? Please keep two open.";
-      if (entries.length < 2 || entries.length > 4)
-        throw Error("Open two to four separate windows of that app first.");
+      if (entries.length < 2 || entries.length > 9)
+        throw Error("Open two to nine separate windows of that app first.");
     } else if (fresh) {
       cells(area, request.apps.length);
       for (const name of request.apps)
@@ -182,6 +235,7 @@ class Layouts {
       }
       await arrange(
         entries.map((entry, i) => ({
+          measure: entry.measure ? () => entry.measure() : undefined,
           move: (box, check) => {
             touched.add(i);
             return entry.move(box, check);

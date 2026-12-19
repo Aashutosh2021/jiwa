@@ -1,5 +1,6 @@
 const { LabelPool, matchLabel } = require("./pointing");
 const { findLabel, cleanName, hit } = require("./controls/map");
+const { semantic } = require("./evidence");
 let pool;
 function closeVision() {
   pool?.close();
@@ -83,16 +84,47 @@ async function identify(guard, task, step, check, smart, note, expected) {
     await guard.observe(frame);
     const items = (await guard.observation?.map) || [];
     same();
-    if (task.ordinal != null) {
+    if (task.desired != null || task.alias) {
+      const matches = items.filter(
+        (c) =>
+          (task.alias
+            ? ["button", "menuitem"]
+            : ["switch", "checkbox"]
+          ).includes(c.role) && c.name.toLowerCase() === task.label,
+      );
+      if (matches.length > 1) throw Error("Multiple controls have that name.");
+      const item = matches[0];
+      if (item && hit(items, item.x, item.y) === item) {
+        const state = item.target.control.selected;
+        if (!task.alias && typeof state !== "boolean")
+          throw Error("Could not read the switch.");
+        await guard.select(item);
+        same();
+        if (!task.alias && state === task.desired) return null;
+        return {
+          ...step,
+          target: item.name,
+          x: item.x,
+          y: item.y,
+          ordinalOnly: true,
+          desired: task.desired,
+        };
+      }
+    } else if (task.ordinal != null) {
       const candidates = task.filter
         ? items.filter((c) => findLabel([c], { label: task.filter }))
         : items;
-      const item = ordered(candidates, task.role).at(task.ordinal);
+      const cards = ordered(candidates, task.role);
+      const item = (
+        task.video ? cards.filter((c) => videoTitle(c.name)) : cards
+      ).at(task.ordinal);
       if (item && hit(items, item.x, item.y) === item) {
         await guard.select(item);
         same();
         return {
           ...step,
+          ...(task.video ? { videoTitle: videoTitle(item.name) } : {}),
+          ...(semantic(item.name) ? { goal: true } : {}),
           target: item.name,
           x: item.x,
           y: item.y,
@@ -131,4 +163,18 @@ async function identify(guard, task, step, check, smart, note, expected) {
   }
   throw Error("Could not uniquely identify that control.");
 }
-module.exports = { identify, closeVision, ordered, zoomTarget };
+function videoTitle(value) {
+  if (
+    /\b(?:sponsored|advertisement|ads?|shorts?|promoted)\b|विज्ञापन/i.test(value)
+  )
+    return;
+  const name = value.toLowerCase();
+  const title = name
+    .replace(
+      /(?:\s*[-,·]?\s*(?:\d{1,2}:\d{2}(?::\d{2})?|(?:\d+ (?:hours?|minutes?|seconds?)\s*)+|video))$/,
+      "",
+    )
+    .trim();
+  if (name !== title && title.length >= 3) return title;
+}
+module.exports = { identify, closeVision, ordered, zoomTarget, videoTitle };

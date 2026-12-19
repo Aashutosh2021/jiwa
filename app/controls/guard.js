@@ -9,6 +9,7 @@ const {
   nameScore,
 } = require("./map");
 const { cost, needsHand } = require("./cost");
+const { expectation, verifyGoal } = require("../evidence");
 
 const uncertain =
   "No visible change. Inspect the next image. Do not repeat this input or assume it worked.";
@@ -343,6 +344,10 @@ class Guard {
       !item ||
       item.target.window !== window ||
       (sameName && item.role !== old.role) ||
+      (step.desired != null &&
+        (!sameName ||
+          item.target.control.selected !== !step.desired ||
+          item.target.control.id !== old.target.control.id)) ||
       ((!step.target || step.ordinalOnly) &&
         item.target.control.id !== old.target.control.id) ||
       hit(items, item.x, item.y) !== item ||
@@ -361,7 +366,12 @@ class Guard {
   async before(
     step,
     check,
-    { requireReview = false, usePointer = false, retargeted = false } = {},
+    {
+      requireReview = false,
+      usePointer = false,
+      retargeted = false,
+      claim,
+    } = {},
   ) {
     const { signal, observation } = this;
     this.cached = null;
@@ -485,6 +495,7 @@ class Guard {
       );
       let ok;
       try {
+        claim?.(item);
         ok = await this.access.run("press", { ...item.target, check });
       } finally {
         clearInterval(poll);
@@ -617,6 +628,14 @@ class Guard {
       frame = await next();
       same = unchanged(frame);
     }
+    const goal =
+      (local || step.effect === "send") &&
+      expectation(step, observation, (await observation.map) || []);
+    if (goal) {
+      same = !(await verifyGoal(goal, this, observation.window, signal));
+      if (!same) frame = await next();
+    }
+    signal.throwIfAborted();
     this.unverified = same;
     this.unverifiedClick = same && local;
     this.retry = this.unverified ? this.attempt : null;

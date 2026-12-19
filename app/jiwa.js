@@ -361,6 +361,7 @@ function start(adapter) {
         "done",
         "review",
         "notice",
+        "note",
         "reply",
         "paused",
       ].includes(kind)
@@ -503,6 +504,8 @@ function start(adapter) {
     expires = 0;
   async function web(text, chained = false) {
     if (
+      require("./commands").declinedAction(text) ||
+      adapter.personal?.(text) ||
       require("./task-plan").planRequest(text) ||
       require("./desktop-voice").desktopRequest(text)
     )
@@ -559,6 +562,17 @@ function start(adapter) {
     )
       return;
     if (op === "state") return state();
+    if (op === "studio") {
+      if (!w.isFocused()) return "Bring Jiwa to the front to manage tasks.";
+      try {
+        await adapter.studio(data);
+        return state();
+      } catch (error) {
+        return error.code
+          ? "Could not save. Check your Documents folder."
+          : error.message;
+      }
+    }
     if (
       [
         "chooseFile",

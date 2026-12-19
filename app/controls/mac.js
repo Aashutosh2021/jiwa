@@ -32,7 +32,7 @@ const containers = new Set([
   "AXGrid",
   "AXMenu",
 ]);
-const fields = ["id", "role", "name", "x", "y", "width", "height"];
+const fields = ["id", "role", "name", "x", "y", "width", "height", "selected"];
 const same = (a, b) => fields.every((key) => a[key] === b?.[key]);
 
 function createAdapter(lib) {
@@ -89,6 +89,13 @@ function createAdapter(lib) {
   }
   function flag(ref) {
     return ref != null && type(ref) === booleanType ? bool(ref) : null;
+  }
+  function selectedState(ref) {
+    if (ref != null && type(ref) === numberType) {
+      const n = [0];
+      if (getNumber(ref, 9, n) && (n[0] === 1 || n[0] === 0)) return n[0] === 1;
+    }
+    return flag(ref);
   }
   function pid(el) {
     const out = [0];
@@ -280,7 +287,16 @@ function createAdapter(lib) {
             : subrole === "AXTabButton"
               ? "tab"
               : roles.get(role);
-        return { role: canonical, name, ...box };
+        const data = { role: canonical, name, ...box };
+        if (["tab", "switch", "checkbox", "radio"].includes(canonical)) {
+          const [selected, value] = read(el, "AXSelected", "AXValue");
+          const state =
+            canonical === "tab"
+              ? (flag(selected) ?? selectedState(value))
+              : selectedState(value);
+          if (typeof state === "boolean") data.selected = state;
+        }
+        return data;
       }
 
       if (tabRequest) {

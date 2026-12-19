@@ -459,3 +459,70 @@ test("an empty first accessibility read during loading gets one fresh lookup bef
   assert.equal(maps, 2);
   assert.deepEqual(desk.clicks, [[500, "left"]]);
 });
+
+test("a parsed Connect request never advances on a spinner, only on a matching Disconnect control", async () => {
+  for (const connected of [false, true]) {
+    const desk = movingButton();
+    const read = desk.access;
+    desk.access = (method, target) => {
+      const result = read(method, target);
+      if (method === "snapshot" && connected && desk.clicks.length)
+        result.controls[0].name = "Disconnect";
+      return result;
+    };
+    const plan = require("../app/task-plan").planRequest(
+      "click Connect then click Disconnect",
+      "win32",
+    );
+    const reply = await desk.performDesktop(plan);
+    assert.match(reply, connected ? /Stopped at 2\/2/ : /Stopped at 1\/2/);
+    assert.equal(desk.clicks.length, connected ? 2 : 1);
+  }
+});
+test("the dispatcher skips an already enabled switch without input", async () => {
+  const desk = movingButton();
+  const read = desk.access;
+  desk.access = (method, target) => {
+    const result = read(method, target);
+    if (method === "snapshot")
+      Object.assign(result.controls[0], {
+        name: "Dark mode",
+        role: "switch",
+        selected: true,
+      });
+    return result;
+  };
+  const task = require("../app/task-plan").planRequest(
+    "turn on dark mode",
+    "win32",
+  );
+  assert.equal(await desk.performDesktop(task), "Already on.");
+  assert.equal(desk.clicks.length, 0);
+});
+test("voice and typed routines use the same validated dispatcher", async () => {
+  const desk = movingButton();
+  await desk.performDesktop({
+    kind: "studio",
+    op: "remember",
+    name: "project",
+    text: "Jiwa",
+  });
+  assert.equal(
+    await desk.performDesktop({
+      kind: "studio",
+      op: "recall",
+      name: "project",
+    }),
+    "Jiwa",
+  );
+  await assert.rejects(
+    desk.performDesktop({
+      kind: "studio",
+      op: "save",
+      name: "work mode",
+      text: "click send",
+    }),
+    /safe window/,
+  );
+  assert.equal(desk.clicks.length, 0);
+});

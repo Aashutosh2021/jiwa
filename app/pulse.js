@@ -11,6 +11,7 @@ const looks = {
   reply: ["done", "Jiwa"],
   review: ["warn", "Needs you"],
   notice: ["warn", "Jiwa"],
+  note: ["warn", "Check result"],
   paused: ["warn", "Paused"],
   error: ["error", "Something went wrong"],
 };

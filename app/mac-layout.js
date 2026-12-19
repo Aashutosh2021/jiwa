@@ -90,6 +90,7 @@ function macEntry(name, run, found) {
       );
     },
     save: () => access(),
+    measure: () => access(),
     move: (box) => access(box),
     async restore(box) {
       const rect = await access(box);

@@ -1,6 +1,7 @@
 const { declinedAction, local } = require("./commands");
 const { desktopRequest, clean, join } = require("./desktop-voice");
 const { workspace } = require("./workspace");
+const { semantic } = require("./evidence");
 
 const ordinalWords = [
   "first|1st|pehla|pehle|पहला|पहले",
@@ -49,10 +50,57 @@ const allowed = new Set([
   "scroll",
   "save_screenshot",
 ]);
+function specific(text, platform) {
+  const video =
+    /^(?:play (?:the )?(\S+) video|(\S+) video (?:chalao|chala do|play karo))$/u.exec(
+      text,
+    );
+  if (video) {
+    const word = video[1] || video[2],
+      idx = ordinalWords.findIndex((group) => group.split("|").includes(word));
+    if (idx >= 0)
+      return {
+        kind: "target",
+        gesture: "click",
+        label: word + " video",
+        role: "link",
+        video: true,
+        ordinal: idx === 5 ? -1 : idx,
+      };
+  }
+  const toggle =
+    /^(?:(turn on|turn off|enable|disable) (?:the )?(.+?)|(.+?) (?:ko )?(on|off) (?:kar do|karo|कर दो))$/u.exec(
+      text,
+    );
+  if (toggle && !join.test(text)) {
+    const label = (toggle[2] || toggle[3]).replace(/ (?:switch|checkbox)$/, "");
+    if (label.length <= 64)
+      return {
+        kind: "target",
+        gesture: "click",
+        label,
+        desired: ["turn on", "enable", "on"].includes(toggle[1] || toggle[4]),
+      };
+  }
+  const basic = desktopRequest(text, platform);
+  if (basic?.kind === "target") {
+    const aliases = {
+      "gear icon": "settings",
+      "settings icon": "settings",
+      "magnifying glass": "search",
+      "search icon": "search",
+      "three dots": "more options",
+    };
+    if (Object.hasOwn(aliases, basic.label))
+      return { ...basic, label: aliases[basic.label], alias: true };
+    if (semantic(basic.label)) return { ...basic, goal: true };
+  }
+}
 function part(text, platform) {
   const direct =
     workspace(text, platform) ||
     ordinalTarget(text) ||
+    specific(text, platform) ||
     desktopRequest(text, platform);
   if (direct) return direct;
   const step = local(text, "auto", platform);
@@ -105,7 +153,10 @@ function planRequest(input, platform = process.platform) {
   const divider =
     /(?:,?\s+(?:and then|then|aur phir|aur fir|phir|fir|uske baad|iske baad|उसके बाद|और फिर|फिर)\s+|;\s*)/u;
   if (!divider.test(text)) {
-    const direct = workspace(text, platform) || ordinalTarget(text);
+    const direct =
+      workspace(text, platform) ||
+      ordinalTarget(text) ||
+      specific(text, platform);
     if (direct) return direct;
     if (!join.test(text) || desktopRequest(text, platform)) return;
   }

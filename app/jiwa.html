@@ -26,6 +26,9 @@
           <i data-icon="home"></i>Home</button
         ><button data-tab="voice"><i data-icon="mic"></i>Voice</button
         ><button data-tab="models"><i data-icon="link"></i>Connections</button
+        ><button data-tab="tasks">
+          <i data-icon="tasks"></i>Tasks
+          <span id="taskCount" hidden></span></button
         ><button data-tab="history"><i data-icon="clock"></i>Activity</button>
       </nav>
       <div class="push"></div>
@@ -262,6 +265,10 @@
             sensitive information.
           </p>
           <p id="memoryInfo"></p>
+          <p>
+            Clearing memory also removes saved preferences, suggested phrases
+            and routines. Remove research and reminders individually in Tasks.
+          </p>
           <button id="forgetMemory">Clear memory</button>
         </article>
         <article id="taskControls">
@@ -310,6 +317,83 @@
           AI requests may share the primary display, voice and text with your
           provider. Check pricing and close sensitive windows first.
         </p>
+      </section>
+      <section hidden id="tasks">
+        <h1>Tasks</h1>
+        <p id="taskStorage"></p>
+        <div class="workPanel">
+          <h3>Background work</h3>
+          <div class="workRow">
+            <select id="jobKind" aria-label="Task type">
+              <option value="research">Research</option>
+              <option value="remind">Reminder</option>
+            </select>
+            <input
+              id="jobTopic"
+              maxlength="160"
+              placeholder="What should I look up?"
+              aria-label="Topic or reminder"
+            />
+          </div>
+          <div class="workRow">
+            <label for="jobAt">When</label>
+            <input
+              id="jobAt"
+              type="datetime-local"
+              aria-describedby="taskHelp"
+            />
+            <button id="jobAdd" class="primary">Research now</button>
+          </div>
+          <p id="taskHelp"></p>
+          <div id="jobList" aria-live="polite"></div>
+        </div>
+        <div class="workPanel">
+          <h3>Routines</h3>
+          <p>
+            Save a shortcut for app launches and window layouts. Say its exact
+            name or press Run.
+          </p>
+          <div id="suggested"></div>
+          <div class="workRow">
+            <input
+              id="phrase"
+              placeholder="Work mode"
+              aria-label="Routine name"
+              maxlength="42"
+            />
+            <input
+              id="steps"
+              placeholder="Open Gmail and Maps side by side"
+              aria-label="Window commands"
+              maxlength="240"
+            />
+            <button id="savePhrase">Save</button>
+          </div>
+          <div id="savedPhrases"></div>
+        </div>
+        <div class="workPanel">
+          <h3>Preferences</h3>
+          <p>
+            Set “preferred browser” for layouts or save a detail to recall
+            later. Use the same name to update it.
+          </p>
+          <div class="workRow">
+            <input
+              id="factKey"
+              placeholder="Preferred browser"
+              aria-label="Preference name"
+              maxlength="42"
+            />
+            <input
+              id="factText"
+              placeholder="Edge"
+              aria-label="Preference value"
+              maxlength="160"
+            />
+            <button id="saveFact">Save</button>
+          </div>
+          <div id="savedFacts"></div>
+        </div>
       </section>
       <section hidden id="history">
         <h1>Activity</h1>
