@@ -30,6 +30,7 @@ const windows = new Map();
 require("../app/controls/front").windows = () => (handle) =>
   windows.get(String(ffi.address(handle)));
 const launched = [];
+const trace = [];
 const cp = require("node:child_process");
 const spawn = cp.spawn;
 cp.spawn = (exe, ...args) => {
@@ -73,6 +74,12 @@ setTimeout(() => app.exit(2), 90000).unref();
 require("../app/main");
 (async () => {
   const hub = await until(() => find("jiwa.html"), "dashboard");
+  const bar = await until(() => find("bar.html"), "bar");
+  const emit = bar.webContents.send.bind(bar.webContents);
+  bar.webContents.send = (topic, name, value, ...args) => {
+    if (topic === "ui" && name === "end") trace.push({ result: value.text });
+    return emit(topic, name, value, ...args);
+  };
   const js = (s) => hub.webContents.executeJavaScript(s);
   await until(
     () =>
@@ -106,19 +113,69 @@ require("../app/main");
   note.minimize();
   video.focus();
   await wait(200);
-  hub.focus();
-  hub.setTitle("Jiwa PR13 offline check");
-  console.log(
-    "Activate the Jiwa PR13 offline check window to run the focus test.",
+  async function focusHub() {
+    if (hub.isMinimized()) hub.restore();
+    hub.show();
+    hub.setAlwaysOnTop(true);
+    hub.moveTop();
+    hub.focus();
+    await wait(450);
+    // Windows may keep a new background process inactive. Simulate a
+    // user activating only this test dashboard's non-interactive logo.
+    if (fg() !== id(hub)) {
+      const driver = require("../app/native");
+      const { screen } = require("electron");
+      const logo = await js(
+        "document.querySelector('aside strong').getBoundingClientRect().toJSON()",
+      );
+      const bounds = hub.getContentBounds();
+      const point = screen.dipToScreenPoint({
+        x: Math.round(bounds.x + logo.x + logo.width / 2),
+        y: Math.round(bounds.y + logo.y + logo.height / 2),
+      });
+      const original = screen.dipToScreenPoint(screen.getCursorScreenPoint());
+      const safe = () =>
+        String(driver.pointerWindow(point)) === id(hub) &&
+        !driver.pressing() &&
+        !driver.typing();
+      const here = () => {
+        const pos = screen.dipToScreenPoint(screen.getCursorScreenPoint());
+        return pos.x === point.x && pos.y === point.y;
+      };
+      if (safe()) {
+        driver.move(point);
+        if (here() && safe()) driver.click(point, "left", 1);
+        if (here() && safe()) driver.move(original);
+      }
+    }
+    hub.setAlwaysOnTop(false);
+    await until(
+      () => hub.isFocused() && fg() === id(hub),
+      "test dashboard foreground",
+    );
+    await wait(150);
+    assert.equal(fg(), id(hub));
+    events.length = 0;
+  }
+  await focusHub();
+  await js(
+    "window.log=[];pilot.watch(({kind,text})=>window.log.push([kind,text]));true",
   );
-  for (let i = 0; i < 600 && fg() !== id(hub); i++) await wait(100);
-  assert.equal(
-    fg(),
-    id(hub),
-    "Activate Jiwa PR13 offline check before the test.",
-  );
-  await wait(750);
-  const send = (text) => js("pilot.send('send'," + JSON.stringify(text) + ")");
+  const send = async (text) => {
+    const response = await js(
+      "pilot.send('send'," + JSON.stringify(text) + ")",
+    );
+    const { active, planProgress } = await state();
+    trace.push({
+      text,
+      response,
+      active,
+      plan: planProgress?.outcome,
+      events: [...events],
+      updates: await js("window.log.splice(0)"),
+    });
+    return response;
+  };
   await send("Notepad kholo aur Chrome kholo");
   await until(
     () =>
@@ -136,22 +193,38 @@ require("../app/main");
   assert.ok(video.isFocused());
   assert.deepEqual(launched, []);
   console.log("Existing YouTube window reused without opening a new tab.");
-  await send("Notepad kholo aur Chrome kholo");
+  // send resolves after the complete plan. Submit the second command
+  // while it is running, then verify every focus transition in order.
+  await focusHub();
+  const first = send("Notepad kholo aur Chrome kholo");
+  await until(async () => (await state()).planProgress?.running, "active plan");
   await send("phir Notepad kholo");
-  await until(() => fg() === id(video), "second step");
-  await until(() => fg() === id(note), "queued follow-up");
+  await first;
+  await until(
+    () => events.includes("youtube") && fg() === id(note),
+    "queued follow-up",
+  );
   await until(async () => !(await state()).active, "follow-up completion");
+  assert.deepEqual(
+    events.filter((name, i) => !i || name !== events[i - 1]),
+    ["notepad", "youtube", "notepad"],
+  );
   console.log("A queued follow-up ran after the existing chain.");
-  await send("Notepad kholo aur Chrome kholo");
+  await focusHub();
+  const second = send("Notepad kholo aur Chrome kholo");
+  await until(() => events.includes("notepad"), "first step before stop");
   assert.ok(note.isFocused());
   const count = events.length;
   await js("pilot.send('stop')");
+  await second;
   await wait(800);
+  assert.ok(!events.includes("youtube"));
   assert.equal(events.length, count);
   assert.deepEqual(launched, []);
   console.log("Stop between steps cancels the queued command.");
   app.exit(0);
 })().catch((error) => {
+  console.log(JSON.stringify(trace));
   console.error(error);
   app.exit(1);
 });

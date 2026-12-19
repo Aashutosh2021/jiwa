@@ -74,6 +74,7 @@ function desktop(platform, reviewMode) {
       return {
         act,
         performDesktop,
+        followUp: () => shortcuts.peek("thoda aur","auto"),
         smartMouse(value){config.smartMouse=value;},
         runBatch,
         localClick() {
@@ -97,7 +98,7 @@ function desktop(platform, reviewMode) {
     state,
     reviewMode,
   );
-  return Object.assign(state, api, { driver });
+  return Object.assign(state, api, { driver, screen: mocks.electron.screen });
 }
 
 const type = { action: "type", text: "hello", effect: "none" };
@@ -525,4 +526,70 @@ test("voice and typed routines use the same validated dispatcher", async () => {
     /safe window/,
   );
   assert.equal(desk.clicks.length, 0);
+});
+
+test("a wheel action on a scaled display stays in the intended window and restores the pointer", async () => {
+  const desk = desktop("win32", "never");
+  const sent = [];
+  desk.screen.screenToDipPoint = ({ x, y }) => ({
+    x: Math.round(x / 1.5),
+    y: Math.round(y / 1.5),
+  });
+  desk.screen.dipToScreenPoint = ({ x, y }) => ({
+    x: Math.round(x * 1.5),
+    y: Math.round(y * 1.5),
+  });
+  desk.driver.scrollPoint = () => ({ x: 601, y: 601 });
+  desk.driver.pointerWindow = ({ x, y }) =>
+    x === 602 && y === 602 ? "editor" : "other";
+  desk.driver.move = ({ x, y }) => {
+    desk.x = Math.floor(x / 1.5);
+    desk.y = Math.floor(y / 1.5);
+  };
+  desk.driver.scroll = (dy) => sent.push([desk.x, desk.y, dy]);
+  await desk.performDesktop({ kind: "scroll", dy: 600 });
+  assert.deepEqual(sent, [[401, 401, 600]]);
+  assert.deepEqual([desk.x, desk.y], [500, 500]);
+});
+test("a foreground change during scroll positioning cancels before wheel input", async () => {
+  const desk = desktop("win32", "never");
+  desk.screen.screenToDipPoint = (p) => p;
+  let wheels = 0;
+  desk.driver.scrollPoint = () => ({ x: 300, y: 500 });
+  desk.driver.pointerWindow = () => desk.focus;
+  desk.driver.move = ({ x, y }) => {
+    desk.x = x;
+    desk.y = y;
+    desk.focus = "other";
+  };
+  desk.driver.scroll = () => wheels++;
+  assert.match(
+    await desk.performDesktop({ kind: "scroll", dy: 600 }),
+    /target moved/i,
+  );
+  assert.notEqual(desk.followUp()?.action, "scroll");
+  assert.equal(wheels, 0);
+});
+
+test("logical rounding is accepted only when the native wheel position is exact", async () => {
+  for (const moved of [false, true]) {
+    const desk = desktop("win32", "never");
+    let native = { x: 500, y: 500 };
+    let wheels = 0;
+    desk.screen.screenToDipPoint = (p) => p;
+    desk.driver.pointerPosition = () => native;
+    desk.driver.scrollPoint = () => ({ x: 300, y: 500 });
+    desk.driver.pointerWindow = () => "editor";
+    desk.driver.move = ({ x, y }) => {
+      native = { x: moved ? x + 1 : x, y };
+      desk.x = x === 300 ? 301 : x;
+      desk.y = y;
+    };
+    desk.driver.scroll = () => wheels++;
+    const run = desk.performDesktop({ kind: "scroll", dy: 600 });
+    if (moved) await assert.rejects(run, /took control/);
+    else assert.equal(await run, "Done");
+    assert.equal(wheels, moved ? 0 : 1);
+    assert.equal(native.x, moved ? 301 : 500);
+  }
 });

@@ -1813,3 +1813,78 @@ test("one finished local request consumes duplicate pending packets once", async
   assert.equal(count, 1);
   assert.deepEqual(actions, []);
 });
+
+test("a completed Live turn recovers a missing activity end without repeating a wheel action", async (t) => {
+  const { bot, actions } = setup(t);
+  await start(bot);
+  bot.streaming = true;
+  bot.screen.previous = blue;
+  await bot.receive({ started: true });
+  await bot.receive({ spoken: true, transcript: "Scroll down karo." });
+  const calls = [desktopCall("wheel", { action: "scroll", dy: -600 })];
+  await bot.receive({ calls });
+  assert.deepEqual(actions, []);
+  await bot.receive({ done: true });
+  await bot.receive({ calls });
+  assert.deepEqual(actions, [[{ action: "scroll", dy: 600 }]]);
+});
+test("a spoken-only scroll uses the final direction and survives a late end marker", async (t) => {
+  const { bot, actions } = setup(t);
+  await start(bot);
+  bot.streaming = true;
+  bot.screen.previous = blue;
+  await bot.receive({ started: true });
+  await bot.receive({ spoken: true, transcript: "ऊपर स्क्रॉल कर दो।" });
+  const finished = bot.receive({ delta: "Done", done: true });
+  await bot.receive({ ended: true, spoken: true });
+  await finished;
+  assert.deepEqual(actions, [[{ action: "scroll", dy: -600 }]]);
+});
+test("a new voice or a late cancellation during the missing marker grace period revokes input", async (t) => {
+  for (const event of [
+    { started: true },
+    { spoken: true, transcript: " mat karo" },
+    { cancelled: ["early"] },
+  ]) {
+    const { bot, actions } = setup(t);
+    await start(bot);
+    bot.streaming = true;
+    bot.screen.previous = blue;
+    await bot.receive({ started: true });
+    await bot.receive({ spoken: true, transcript: "scroll down" });
+    await bot.receive({
+      calls: [desktopCall("early", { action: "scroll", dy: 600 })],
+    });
+    const done = bot.receive({ done: true });
+    await bot.receive(event);
+    await done;
+    assert.deepEqual(actions, []);
+  }
+});
+
+test("a phonetic launch hint requires an independent matching open and consumes a single step", async (t) => {
+  for (const first of [
+    null,
+    { action: "open", text: "chrome" },
+    { action: "open", text: "calculator" },
+    { action: "click", x: 100, y: 100 },
+  ]) {
+    const { bot, actions } = setup(t);
+    await start(bot);
+    bot.streaming = true;
+    bot.screen.previous = blue;
+    await bot.receive({ spoken: true, transcript: "Chrome Cola" });
+    if (first)
+      await bot.receive({
+        calls: [
+          desktopCall("first", first),
+          desktopCall("side", { action: "focus", text: "chrome" }),
+        ],
+      });
+    await bot.receive({ done: true });
+    await bot.receive({
+      calls: [desktopCall("again", { action: "open", text: "chrome" })],
+    });
+    assert.deepEqual(actions, first?.text === "chrome" ? [[first]] : []);
+  }
+});

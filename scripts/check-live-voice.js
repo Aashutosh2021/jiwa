@@ -97,7 +97,9 @@ async function run() {
       audioChunks++;
       if (isLoud(chunk)) audible = true;
     },
-    heard() {
+    heard(text) {
+      if (process.argv.includes("--trace-synthetic"))
+        console.log("Test speech", text);
       transcripts++;
     },
     acknowledge() {
@@ -151,6 +153,7 @@ async function run() {
           ? audible && /\bred\b/i.test(reply) && !actions.length
           : actions.length === 1 &&
             actions[0].action === action &&
+            (action !== "scroll" || actions[0].dy > 0) &&
             (!target || actions[0].text === target));
       if (ok) passed++;
       console.log({

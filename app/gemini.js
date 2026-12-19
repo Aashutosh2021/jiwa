@@ -381,6 +381,7 @@ class Gemini {
     if (turn.rounds || typeof raw !== "string") return;
     raw = correctedLaunch(raw, this.language);
     turn.declined = declinedAction(raw);
+    turn.possibleLaunch = null;
     turn.command =
       /^(?:(?:please|jiwa|bhai|ab)[, ]+)*(?:open|click|press|close|switch|move|minimi[sz]e|maximi[sz]e|scroll|type|save|select|attach|send|arrange|launch|double[ -]click|right[ -]click)\s|(?:^|\s)(?:kholo|khol do|karo|kar do|kar de|खोलो|खोल दो|करो|कर दो|कर दे)[.!?।]*$/iu.test(
         raw.trim(),
@@ -399,6 +400,20 @@ class Gemini {
       .replace(/[.!?]+$/, "")
       .trim();
     const step = local(text, this.language);
+    // English speech recognition can spell "kholo" phonetically. Only
+    // constrain an independently proposed launch of the same known app.
+    // This hint alone must never open an app or change dictated text.
+    if (this.streaming && !step && !turn.declined) {
+      const match =
+        /^([\p{L}\d]+(?: [\p{L}\d]+){0,2}) (?:[ck]h?ol[ao]|खोला|कोला|कोलो)[।.]?$/iu.exec(
+          text,
+        );
+      const candidate = match && local("open " + match[1], this.language);
+      if (candidate?.action === "open" && windowTarget(candidate.text)) {
+        turn.possibleLaunch = candidate;
+        turn.command = true;
+      }
+    }
     turn.launch =
       step?.action === "open"
         ? { step }
@@ -459,18 +474,27 @@ class Gemini {
       return this.renewIfIdle();
     }
     if (e.cost != null) this.cost?.(e.cost);
-    if (e.started && this.direct) this.collecting = true;
-    if (e.ended && this.direct) this.collecting = false;
+    if (this.direct && e.ended) this.collecting = false;
     if (e.started) this.speaking = true;
     if (
       e.started ||
       e.interrupted ||
-      e.cancelled?.some((id) => this.turn?.pending?.has(id))
+      e.cancelled?.some(
+        (id) =>
+          this.turn?.pending?.has(id) ||
+          this.turn?.deferred?.some((call) => call.id === id),
+      )
     ) {
       this.barge();
+      this.collecting = !!(this.direct && e.started && !e.ended);
       // A new utterance may arrive alongside cancellation of the previous one.
       if (!e.transcript?.trim()) return;
-      e = { spoken: true, transcript: e.transcript };
+      e = {
+        spoken: true,
+        transcript: e.transcript,
+        ended: e.ended,
+        done: e.done,
+      };
     }
     if (e.spoken && this.streaming) {
       this.speaking = false;
@@ -524,13 +548,50 @@ class Gemini {
       }
       this.deadline(turn);
     }
-    // Explicit activity markers take precedence over an early model call.
-    // The final transcript may cancel or correct a command already recognized.
+    // An early tool packet is not an end-of-speech signal. Some providers
+    // omit ACTIVITY_END after barge-in but do send a completed model turn.
+    // Only use that boundary after the transcript has settled. Never use a
+    // timer on its own to authorize input.
     if (this.direct && this.streaming && this.collecting && !turn.rounds) {
-      if (e.calls?.length)
+      if (e.calls?.length) {
         turn.deferred = (turn.deferred || []).concat(e.calls).slice(0, 41);
-      if (e.done) turn.deferredDone = true;
-      return;
+        e = { ...e, calls: undefined };
+      }
+      if (!e.done || turn.settling) return;
+      turn.deferredDone = true;
+      turn.settling = true;
+      const heard = turn.heard;
+      await delay(220);
+      if (
+        this.turn !== turn ||
+        turn.controller.signal.aborted ||
+        turn.pending ||
+        turn.rounds ||
+        !this.collecting
+      )
+        return;
+      turn.settling = false;
+      this.collecting = false;
+      if (
+        !turn.heard?.trim() ||
+        (turn.heard !== heard && !turn.declined) ||
+        (!(
+          turn.desktop ||
+          turn.launch ||
+          turn.builtin ||
+          turn.target ||
+          turn.possibleLaunch
+        ) &&
+          turn.deferred?.length)
+      ) {
+        // Never apply stale tool arguments to a changed or incomplete request.
+        turn.declined = true;
+        turn.launch = turn.builtin = turn.desktop = turn.target = null;
+      }
+    }
+    if (turn.deferredDone) {
+      delete turn.deferredDone;
+      e = { ...e, done: true };
     }
     if (turn.deferred) {
       const batch = turn.deferred.concat(e.calls || []);
@@ -541,10 +602,6 @@ class Gemini {
       ]);
     }
     if (e.calls?.length) return this.execute(turn, e.calls);
-    if (turn.deferredDone) {
-      delete turn.deferredDone;
-      e = { ...e, done: true };
-    }
     if (e.done) {
       // Native NON_BLOCKING tools close the originating model turn before
       // generating a follow-up. The router folds the calls into response.done.
@@ -553,6 +610,17 @@ class Gemini {
         return;
       }
       if (turn.pending) return;
+      // A complete scroll request can receive just a spoken acknowledgement.
+      // Use the transcript's direction once even on clients with only act().
+      if (
+        !turn.desktop &&
+        !turn.rounds &&
+        !turn.declined &&
+        this.streaming &&
+        turn.heard?.trim() &&
+        turn.builtin?.action === "scroll"
+      )
+        turn.desktop = { kind: "scroll", dy: turn.builtin.dy };
       // Google sometimes sends just a verbal reply. A completed, recognized
       // local command can run without a model plan. Partial audio never can.
       if (
@@ -675,13 +743,22 @@ class Gemini {
     let failed = false;
     try {
       if (
-        (turn.desktop.kind === "target" ||
-          turn.desktop.steps?.[0]?.kind === "target") &&
+        (["target", "scroll"].includes(turn.desktop.kind) ||
+          ["target", "scroll"].includes(turn.desktop.steps?.[0]?.kind)) &&
         turn.foreground &&
         this.activeTarget?.("active") !== turn.foreground
       )
         throw Error("The active window changed. Which window should I use?");
-      output = await this.performDesktop(turn.desktop);
+      if (turn.desktop.kind === "scroll" && !this.performDesktop) {
+        output = await this.act(
+          validate([{ action: "scroll", dy: turn.desktop.dy }]),
+        );
+        if (
+          failedStep.test(output || "") ||
+          /No visible change/i.test(output || "")
+        )
+          failed = true;
+      } else output = await this.performDesktop(turn.desktop);
       if (!output) throw Error("I couldn't verify that action.");
     } catch (error) {
       failed = true;
@@ -733,7 +810,12 @@ class Gemini {
     // Never treat a partially replayed group as a fresh plan.
     const replay = calls.filter((c) => this.seen.has(c.id));
     if (replay.length === calls.length) return;
-    const single = !!(turn.desktop || turn.builtin || turn.target);
+    const single = !!(
+      turn.desktop ||
+      turn.builtin ||
+      turn.target ||
+      turn.possibleLaunch
+    );
     if (single && turn.pending) return;
     // A call that overlaps a running one, or one past the step limit, is
     // answered as skipped. Closing the session would end hands-free voice.
@@ -762,7 +844,6 @@ class Gemini {
       this.renewIfIdle();
       return;
     }
-    const opening = !turn.rounds && turn.launch;
     const ids = new Set();
     for (const c of calls) {
       if (
@@ -794,10 +875,27 @@ class Gemini {
         "Part of this request already ran. Check the result before continuing.",
       );
     if (turn.desktop) return this.localDesktop(turn, calls);
+    if (turn.possibleLaunch) {
+      const first = calls[0]?.args?.steps?.[0];
+      const named =
+        first?.action === "open" &&
+        typeof first.text === "string" &&
+        local("open " + first.text, this.language);
+      if (
+        !named ||
+        named.action !== "open" ||
+        named.text !== turn.possibleLaunch.text
+      )
+        return decline("Which app should I open?");
+      turn.builtin = turn.possibleLaunch;
+      turn.launch = { step: turn.builtin };
+    }
+    const opening = !turn.rounds && turn.launch;
     const proposed = (c) => {
       // The exact user-named app is authoritative. An early click, Win+R,
       // or an invalid app alias must not reach the pre-launch desktop.
       if (opening) return validate([opening.step]);
+      if (turn.builtin?.action === "scroll") return validate([turn.builtin]);
       if (turn.builtin?.action === "close_tab") return validate([turn.builtin]);
       if (windowOps.includes(turn.builtin?.action))
         return validate([turn.builtin]);
@@ -1113,6 +1211,7 @@ class Gemini {
     }
   }
   barge() {
+    this.collecting = false;
     this.feedbackUntil = 0;
     this.stopAudio?.();
     if (!this.turn) return;
@@ -1137,6 +1236,7 @@ class Gemini {
     }
   }
   disconnect({ keepDeadline = false } = {}) {
+    this.collecting = false;
     this.feedbackUntil = 0;
     this.inputRun = 0;
     this.quietBlocks = null;

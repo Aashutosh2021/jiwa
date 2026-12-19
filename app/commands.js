@@ -250,6 +250,17 @@ function local(input, language, platform = process.platform) {
     if (arrow) return { action: "press", text: arrows[arrow[1]] };
   }
   const text = spoken(input);
+  // Live dictation often switches scripts within a single Hindi/English
+  // command. Accept a complete direction only, never quoted or chained text.
+  const wheel =
+    /^(?:(?:scroll|स्क्रॉल|स्क्रोल) (down|up|neeche|niche|upar|डाउन|अप|नीचे|ऊपर)|(down|up|neeche|niche|upar|डाउन|अप|नीचे|ऊपर) (?:scroll|स्क्रॉल|स्क्रोल))(?: (?:karo|kar do|kar de|करो|कर दो|कर दे))?$/u.exec(
+      text.replace(/[।.!?]+$/u, ""),
+    );
+  if (wheel)
+    return {
+      action: "scroll",
+      dy: /^(?:up|upar|अप|ऊपर)$/u.test(wheel[1] || wheel[2]) ? -600 : 600,
+    };
   if (platform === "win32" || platform === "darwin") {
     const tab = tabCommand(text);
     if (tab) return tab;

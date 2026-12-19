@@ -3,7 +3,15 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const prettier = require("prettier");
-const design = require("../scripts/design");
+const current = require("../scripts/design");
+const reference = require("../scripts/reference-data");
+const file = (...parts) => reference("design", ...parts);
+const design = {
+  ...current,
+  file,
+  root: reference(),
+  read: (...parts) => fs.readFileSync(file(...parts), "utf8"),
+};
 
 const tokens = JSON.parse(design.read("tokens.json"));
 const html = design.read("prototype.html");
@@ -15,7 +23,11 @@ const app = (...parts) =>
 test("generated design files match their sources", async () => {
   const text = design.css(tokens);
   const rebuild = "Run `npm run design`.";
-  assert.equal(app("app", "tokens.css"), text, rebuild);
+  assert.equal(
+    fs.readFileSync(path.join(current.root, "app", "tokens.css"), "utf8"),
+    text,
+    rebuild,
+  );
   assert.equal(
     await prettier.format(design.inject(html, text), { parser: "html" }),
     html,
@@ -116,11 +128,11 @@ test("text can be read", () => {
       assert.ok(parseFloat($value) >= 13, `${name} is smaller than 13px.`);
 });
 
-test("app styles gain no raw colors, text sizes or corners", () => {
+test("published prototype styles match the original color, size and corner budget", () => {
   assert.equal(design.raw("a { color: #fff; border-radius: 4px }"), 2);
   assert.equal(design.raw("a { color: var(--color-text) }"), 0);
   const allowed = JSON.parse(design.read("legacy.json"));
-  for (const [name, count] of Object.entries(design.countRaw())) {
+  for (const [name, count] of Object.entries(design.countRaw(design.root))) {
     assert.ok(
       count <= allowed[name],
       `${name} has ${count} raw values and may have ${allowed[name]}. Use the names in app/tokens.css.`,
@@ -143,4 +155,51 @@ test("app styles gain no raw colors, text sizes or corners", () => {
         0,
         `${name} must use the names in app/tokens.css.`,
       );
+});
+
+// Jiwa has its own dashboard, floating bar and review styles. Track the
+// existing counts separately from the archived prototype. New files get zero.
+test("Jiwa styles gain no raw colors, text sizes or corners", () => {
+  const allowed = {
+    "bar.css": 3,
+    "brand.css": 29,
+    "island.css": 19,
+    "jiwa.css": 63,
+    "overlay.html": 3,
+    "pulse.css": 22,
+    "controls/review.css": 25,
+  };
+  const folder = path.join(current.root, "app");
+  for (const file of fs.readdirSync(folder, { recursive: true })) {
+    if (!/\.(css|html)$/.test(file) || file === "tokens.css") continue;
+    const name = file.replaceAll("\\", "/");
+    const actual = current.raw(
+      fs.readFileSync(path.join(folder, file), "utf8"),
+    );
+    assert.equal(
+      actual,
+      allowed[name] ?? 0,
+      name +
+        " changed its raw style count. Prefer design tokens and lower the budget when possible.",
+    );
+  }
+});
+test("Jiwa README uses the local animated demo and Jiwa release downloads", () => {
+  const page = fs.readFileSync(path.join(current.root, "README.md"), "utf8");
+  const gif = "media/jiwa-demo.gif";
+  assert.ok(page.includes('src="' + gif + '"'));
+  const bytes = fs.readFileSync(path.join(current.root, gif));
+  assert.equal(bytes.subarray(0, 6).toString(), "GIF89a");
+  assert.ok(bytes.includes("NETSCAPE2.0"));
+  for (const download of [
+    "Jiwa-Windows-Setup.exe",
+    "Jiwa-Windows-Portable.zip",
+    "Jiwa-Mac-AppleSilicon.dmg",
+  ])
+    assert.ok(
+      page.includes(
+        "https://github.com/AryaBandhu/jiwa/releases/latest/download/" +
+          download,
+      ),
+    );
 });

@@ -165,20 +165,30 @@ function windowsBackend(self) {
   async function focus(win) {
     const h = handles.get(win.id);
     if (!h || identify(h)?.id?.toLowerCase() !== win.app) return false;
-    const previous = key(foreground());
+    const activeKey = () => {
+      const handle = foreground();
+      return handle ? key(handle) : null;
+    };
+    const previous = activeKey();
     if (iconic(h)) {
       show(h, 9);
       for (let i = 0; i < 12 && iconic(h); i++) await wait(40);
       if (iconic(h)) return false;
     }
-    const current = key(foreground());
+    // Windows briefly has no foreground handle while restoring a window.
+    let current = activeKey();
+    for (let i = 0; !current && i < 5; i++) {
+      await wait(40);
+      current = activeKey();
+    }
+    if (!current || identify(h)?.id?.toLowerCase() !== win.app) return false;
     if (current !== previous && current !== win.id) return false;
     if (current !== win.id && !raise(h)) switchTo(h, 1);
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 12; i++) {
       await wait(60);
-      const front = key(foreground());
+      const front = activeKey();
       if (front === win.id) return identify(h)?.id?.toLowerCase() === win.app;
-      if (front !== previous) return false;
+      if (front && front !== previous) return false;
     }
     return false;
   }

@@ -47,9 +47,14 @@ mod.Gemini = class extends mod.Gemini {
       performDesktop: async (task) => {
         if (actions) {
           checkChrome();
-          assert.ok(["target", "new_tab"].includes(task.kind));
+          assert.ok(["target", "new_tab", "scroll"].includes(task.kind));
         }
-        outcome = await callbacks.performDesktop(task);
+        try {
+          outcome = await callbacks.performDesktop(task);
+        } catch (error) {
+          console.error(task.kind, error.stack);
+          throw error;
+        }
         return outcome;
       },
       observe: undefined,
@@ -199,6 +204,13 @@ require("../app/main");
     };
     if (actions) {
       const move = driver.move;
+      const scroll = driver.scroll;
+      let total = 0;
+      driver.scroll = (dy) => {
+        checkChrome();
+        total += dy;
+        return scroll(dy);
+      };
       driver.move = (point) => {
         checkChrome();
         move(point);
@@ -216,10 +228,16 @@ require("../app/main");
           const transcript =
             kind === "new_tab"
               ? "naya tab khol do"
-              : "Test Connect par click karo";
+              : kind === "scroll"
+                ? "Scroll down karo."
+                : "Test Connect par click karo";
           await client.receive({ spoken: true, transcript });
           await client.receive({ delta: "I did it", done: true });
           assert.ok(outcome, "No local action ran");
+          if (kind === "scroll")
+            assert.equal(total, 600, "One downward scroll expected");
+          if (kind === "named_click" || kind === "scroll")
+            assert.equal(outcome, "Done");
           if (kind === "new_tab") assert.equal(outcome, "New tab opened");
           return outcome;
         },

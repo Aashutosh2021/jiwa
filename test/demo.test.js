@@ -1,8 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { summarize } = require("../demo/report.cjs");
-const cues = require("../demo/results/cues.json");
-const gemini = require("../demo/results/gemini-4-live.json");
+const reference = require("../scripts/reference-data");
+const { summarize } = require(reference("demo/report.cjs"));
+const cues = require(reference("demo/results/cues.json"));
+const gemini = require(reference("demo/results/gemini-4-live.json"));
 
 test("the published recipe timings match the recorded commands", () => {
   for (const [name, count, all, visual] of [
@@ -12,7 +13,7 @@ test("the published recipe timings match the recorded commands", () => {
     ["qwen-local", 10, 320, 1450.5],
     ["astra-fast", 7, 2942, 3676.5],
   ]) {
-    const events = require(`../demo/results/${name}.json`);
+    const events = require(reference(`demo/results/${name}.json`));
     const result = summarize(events);
     assert.equal(result.correct, count, name);
     assert.equal(result.median, all, name);

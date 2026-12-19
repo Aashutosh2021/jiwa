@@ -96,11 +96,11 @@ const raw = (text) =>
       /#[\da-f]{3,8}\b(?=[^{}]*[;}])|\b(?:rgba?|hsla?|oklch)\(|(?:font-size|border-radius|border(?:-\w+){2}-radius):[^;]*\d(?:px|rem|em)/gi,
     ) || []
   ).length;
-const countRaw = () =>
+const countRaw = (base = root) =>
   Object.fromEntries(
     styled.map((name) => [
       name,
-      raw(fs.readFileSync(path.join(root, name), "utf8")),
+      raw(fs.readFileSync(path.join(base, name), "utf8")),
     ]),
   );
 

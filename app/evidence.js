@@ -109,6 +109,32 @@ function expectation(step, observation, items) {
       title: step.videoTitle,
       window: old?.target.window,
     };
+  // A named Connect button may retain a device name or change to a
+  // bare status. A spinner, a nearby status label or a different window
+  // must not confirm a click.
+  const button = (name) =>
+    String(name)
+      .trim()
+      .toLowerCase()
+      .replace(/ button$/, "");
+  const from = button(old?.name);
+  if (
+    old?.role === "button" &&
+    from === button(step.target) &&
+    /(?:^| )connect$/.test(from) &&
+    (step.goal || from !== "connect") &&
+    old.target.window &&
+    control?.id
+  ) {
+    return {
+      kind: "connection",
+      window: old.target.window,
+      id: control.id,
+      prefix: from.slice(0, -7),
+      x: old.x,
+      y: old.y,
+    };
+  }
   const label = step.goal && semantic(step.target);
   if (label)
     return {
@@ -124,6 +150,23 @@ function proves(goal, items) {
   const same = items.filter(
     (c) => !goal.window || c.target?.window === goal.window,
   );
+  if (goal.kind === "connection") {
+    const candidates = same.filter(
+      (c) =>
+        c.role === "button" &&
+        c.target.control.id === goal.id &&
+        Math.abs(c.x - goal.x) < 60 &&
+        Math.abs(c.y - goal.y) < 50,
+    );
+    if (candidates.length !== 1) return false;
+    const label = candidates[0].name
+      .trim()
+      .toLowerCase()
+      .replace(/ button$/, "");
+    return ["connected", "disconnect"].some(
+      (name) => label === name || label === goal.prefix + name,
+    );
+  }
   if (goal.kind === "submission")
     return (
       !!goal.window &&

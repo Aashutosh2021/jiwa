@@ -542,3 +542,55 @@ test("mixed browser slots stay bound to their actual windows across named swaps 
   assert.equal(windows.gmail.rect.x, 0);
   assert.equal(launches.length, 2);
 });
+
+test("confirmation stays on the original named Connect button", () => {
+  const goal = expectation(
+    { action: "click", target: "Test Connect", x: 340, y: 215 },
+    null,
+    map(ctl("Test Connect")),
+  );
+  for (const name of [
+    "Connected",
+    "Disconnect",
+    "Test Connected",
+    "Test Disconnect",
+  ])
+    assert.equal(proves(goal, map(ctl(name))), true);
+  for (const other of [
+    ctl("Connecting"),
+    ctl("Other Connected"),
+    ctl("Connected", "text"),
+    ctl("Connected", "button", false, -300),
+    ctl("Connected", "button", false, -700, "unrelated"),
+  ])
+    assert.equal(proves(goal, map(other)), false);
+  assert.equal(
+    proves(
+      goal,
+      controlMap({ window: "another", controls: [ctl("Connected")] }, bounds),
+    ),
+    false,
+  );
+});
+
+test("scroll understands mixed Hindi and English without matching negated or chained speech", () => {
+  const { local } = require("../app/commands");
+  for (const [phrase, dy] of [
+    ["scroll down करो", 600],
+    ["स्क्रॉल डाउन कर दो।", 600],
+    ["upar scroll kar de", -600],
+    ["scroll ऊपर करो", -600],
+  ])
+    assert.deepEqual(
+      local(phrase, "auto", "win32"),
+      { action: "scroll", dy },
+      phrase,
+    );
+  for (const text of [
+    "scroll down mat karo",
+    "don't scroll up",
+    "scroll down aur click karo",
+    "type scroll up",
+  ])
+    assert.notEqual(local(text, "auto", "win32")?.action, "scroll", text);
+});

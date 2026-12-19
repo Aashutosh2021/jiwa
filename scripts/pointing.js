@@ -1,8 +1,8 @@
 // Published scores use these exact pixels. The live gallery changes with
 // the app window and must never be used to re-score a historical run.
-const path = require("node:path");
+const reference = require("./reference-data");
 const fixture = (name) =>
-  path.join(__dirname, "../docs/benchmarks/screenshots", name + ".png");
+  reference("docs/benchmarks/screenshots", name + ".png");
 const controls = [
   ["permissions", "Start listening button", [644, 1039, 884, 1115]],
   ["connect", "Permissions tab", [348, 196, 613, 262]],

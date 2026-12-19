@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { controls, score, fixture } = require("./pointing");
-const root = path.join(__dirname, "../docs");
+const root = require("./reference-data")("docs");
 function rows(name) {
   return fs
     .readFileSync(path.join(root, "benchmarks", name + ".jsonl"), "utf8")

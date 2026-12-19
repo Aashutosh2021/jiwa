@@ -8,6 +8,9 @@
   "main": "app/main.js",
   "scripts": {
     "start": "node scripts/start.js",
+    "test:fixtures": "node scripts/reference-data.js",
+    "pretest": "node scripts/reference-data.js",
+    "precheck": "node scripts/reference-data.js",
     "test": "node --test",
     "pack": "electron-builder --dir --config.appId=app.jiwa.desktop.dev --publish never",
     "dist": "electron-builder --publish never",

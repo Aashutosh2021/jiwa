@@ -131,6 +131,42 @@ function windows() {
   );
   const send = lib.func("uint32_t SendInput(uint32_t, const void *, int)");
   const active = lib.func("void *GetForegroundWindow()");
+  const windowAt = lib.func("void *WindowFromPoint(int64_t)");
+  const ancestor = lib.func("void *GetAncestor(void *, uint32_t)");
+  const getRect = lib.func("int GetWindowRect(void *, void *)");
+  const cursorPosition = lib.func("int GetCursorPos(void *)");
+  function pointerPosition() {
+    const p = Buffer.alloc(8);
+    if (!cursorPosition(p)) throw Error("Could not read the mouse position.");
+    return { x: p.readInt32LE(0), y: p.readInt32LE(4) };
+  }
+  // POINT is passed by value as two signed LONGs, including on displays
+  // with a negative origin. Use physical pixels for all Win32 hit tests.
+  function pointerWindow({ x, y }) {
+    const point = (BigInt(y) << 32n) | BigInt(x >>> 0);
+    const child = windowAt(point);
+    return child && ancestor(child, 2);
+  }
+  function scrollPoint(window, point, header = 0) {
+    if (!window || active() !== window) return null;
+    const rect = Buffer.alloc(16);
+    if (!getRect(window, rect)) return null;
+    // The tab and address bars share the browser's top-level HWND with
+    // the webpage. A wheel event there may never reach the document.
+    if (
+      pointerWindow(point) === window &&
+      point.y >= rect.readInt32LE(4) + header &&
+      point.x > rect.readInt32LE(0) + 8 &&
+      point.x < rect.readInt32LE(8) - 8 &&
+      point.y < rect.readInt32LE(12) - 8
+    )
+      return point;
+    const center = {
+      x: Math.floor((rect.readInt32LE(0) + rect.readInt32LE(8)) / 2),
+      y: Math.floor((rect.readInt32LE(4) + rect.readInt32LE(12)) / 2),
+    };
+    return pointerWindow(center) === window ? center : null;
+  }
   const threadInfo = lib.func("int GetGUIThreadInfo(uint32_t, void *)");
   // GUITHREADINFO has two DWORDs, six HWNDs and a RECT. Read only the
   // focused HWND. Never read the field value, window title or clipboard.
@@ -171,6 +207,9 @@ function windows() {
   }
   return {
     active,
+    pointerWindow,
+    pointerPosition,
+    scrollPoint,
     focusedControl,
     isWindow: lib.func("int IsWindow(void *)"),
     focus,

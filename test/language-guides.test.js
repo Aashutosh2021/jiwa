@@ -7,7 +7,7 @@ const { languageCode } = require("../app/languages");
 const phrases = require("../app/phrases.json");
 const { defaults } = require("../app/providers");
 
-const root = join(__dirname, "../docs/languages");
+const root = require("../scripts/reference-data")("docs/languages");
 const guides = readdirSync(root).filter(
   (f) => f.endsWith(".md") && f !== "README.md",
 );

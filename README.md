@@ -27,13 +27,17 @@ Control your desktop in **Hindi, English or Hinglish**. Ask Jiwa to open an app,
 
 All versions are on the [Releases page](https://github.com/AryaBandhu/jiwa/releases).
 
-### What's new in v0.8.0
+### What's new in v0.9.0
 
-Jiwa can follow up to eight supported steps in order, show progress and remember recent requests. See the [0.8.0 command guide](releases/v0.8.0.md) for examples and privacy settings.
+Save a routine, arrange windows across displays and schedule a reminder or research task. See the [v0.9.0 command guide](releases/v0.9.0.md) for examples, recovery options and privacy settings.
+
+- **Voice commands** recover from a missing speech-end signal in Gemini Live. Jiwa checks the final transcript for corrections and cancellations.
+- **Action checks** look for a change in the selected control. If a plan stops, Jiwa shows how many steps it confirmed.
+- **Tasks** keeps your routines, reminders and background research in one place. Keep Jiwa running for scheduled tasks. Export research as a report or slides, or prepare an email draft for review.
 
 - **Smart mouse** previews a click and returns the pointer to its starting position when you leave the mouse alone. Turn it off under **Voice** to keep the pointer at the target.
 - **Voice follow-ups** understand “thoda aur” after scrolling and “dono ko side by side laga do” after opening two apps.
-- **Window layouts** arrange two to four windows. Try “Chrome and Notepad side by side”, “tile Chrome windows”, “swap sides” or “undo last layout”.
+- **Window layouts** arrange two to nine windows where space permits. Try “Chrome and Notepad side by side”, “Open Gmail in Edge and Maps in Brave”, “swap sides” or “undo last layout”.
 - On **Mac**, **Control + Space** shows or hides the floating bar. Check **Voice** for shortcut conflicts. Optional double Space still controls the voice session.
 
 ### Updates in v0.6.2
@@ -60,7 +64,7 @@ The Windows build is unsigned and the Mac build is not notarized. Check the sour
 - 👀 **Sees your screen.** Jiwa looks at what's on screen and finds the right button, link or search box by name.
 - 🖱️ **Named clicks.** Ask for a visible control by name. Jiwa checks the target before clicking and can look again if it moves.
 - 🙌 **Hands-free by default.** Jiwa runs routine actions directly. A label found only in a screenshot needs confirmation. Press **Esc** or **Stop** to interrupt. You can change approval settings in **Connections**.
-- **Workspaces and plans.** Arrange up to four apps and Chrome sites or follow up to eight supported steps in order. See [examples and recovery options](releases/v0.8.0.md).
+- **Workspaces and plans.** Arrange up to nine windows or follow up to eight supported steps in order. See [examples and recovery options](releases/v0.9.0.md).
 - 🧩 **Floating bar.** **Ctrl + Space** is the default shortcut on Windows and Mac. Home shows your active shortcut. Hover over the bar and click **×** to hide it.
 
 ## Getting started
@@ -129,7 +133,7 @@ npm test             # run the tests
 npx electron-builder --win   # build the Windows installer into dist/
 ```
 
-Mac builds must be made on a Mac (`npx electron-builder --mac`). Releases for both platforms are built automatically by GitHub Actions when a version tag such as `v0.6.2` is pushed. See [.github/workflows/release.yml](.github/workflows/release.yml).
+See [Testing Jiwa](TESTING.md) for the test data and desktop checks. Build the Mac app on macOS with `npx electron-builder --mac`. Pushing a version tag such as `v0.9.0` starts the [Windows and Mac release workflow](.github/workflows/release.yml).
 
 ---
 

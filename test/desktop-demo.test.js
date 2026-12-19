@@ -4,11 +4,12 @@ const { createHash } = require("node:crypto");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { validate } = require("../app/commands");
-const run = require("../demo/desktop/run.json");
-const edit = require("../demo/desktop/cut.json");
+const reference = require("../scripts/reference-data");
+const run = require(reference("demo/desktop/run.json"));
+const edit = require(reference("demo/desktop/cut.json"));
 
 test("both guest copies match the gallery and the active background uses Pictures", () => {
-  const gallery = join(__dirname, "../docs/wallpapers");
+  const gallery = reference("docs/wallpapers");
   const digest = createHash("sha256")
     .update(readFileSync(join(gallery, "Orbit.jpg")))
     .digest("hex");

@@ -1748,7 +1748,8 @@ async function performSingle(task) {
         : tr("Done");
     }
     const result = await act([step], true);
-    if (token === epoch) shortcuts.completed(step);
+    if (token === epoch && result !== movedTargetNote)
+      shortcuts.completed(step);
     return result || tr("Done");
   }
   if (task.kind === "target") {
@@ -1859,7 +1860,11 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
       if (!modelBatches.has(steps) || claimed) return;
       claimed = attempts.claim(item ? { ...s, target: item.name } : s);
     };
-    let home;
+    let home, wheelTarget, wheelOrigin;
+    const wheelPoint = (logical) =>
+      driver.pointerPosition?.() ?? screen.dipToScreenPoint(logical);
+    const wheelMoved = (point) =>
+      wheelTarget && (point.x !== wheelTarget.x || point.y !== wheelTarget.y);
     const putBack = async () => {
       if (!home) return;
       const origin = home;
@@ -1875,7 +1880,10 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
         point.y !== last.y
       )
         return;
-      await driver.move(mac ? origin : screen.dipToScreenPoint(origin));
+      if (wheelTarget && wheelMoved(wheelPoint(point))) return;
+      await driver.move(
+        wheelOrigin ?? (mac ? origin : screen.dipToScreenPoint(origin)),
+      );
       last = origin;
     };
     try {
@@ -2070,6 +2078,9 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
         if (token !== epoch) throw Error("Cancelled");
       }
       const pointerInput = a.includes("click") || a === "scroll";
+      const scopedWheel =
+        a === "scroll" && process.platform === "win32" && !!driver.scrollPoint;
+      const wheelWindow = scopedWheel && driver.active();
       let observed;
       if (!["label", "line", "box", "open", "record"].includes(a))
         observed = await check();
@@ -2603,6 +2614,42 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
         )
           observed = await check();
       }
+      if (scopedWheel && s.x == null) {
+        // Windows routes wheel events to the window under the pointer.
+        // Keep a user's chosen pane, but never scroll a background app.
+        const point = wheelPoint(observed);
+        const header = browserName(frontApp()?.id)
+          ? Math.round(
+              132 * (screen.getDisplayNearestPoint(observed).scaleFactor || 1),
+            )
+          : 0;
+        const target = driver.scrollPoint(wheelWindow, point, header);
+        if (!target) throw new Changed("Could not confirm the scroll window.");
+        if (target.x !== point.x || target.y !== point.y) {
+          if (driver.pressing?.()) throw Error("Paused · You took control");
+          home = observed;
+          // Move to a representable logical pixel. On scaled monitors a
+          // physical midpoint can otherwise read back one pixel away.
+          last = screen.screenToDipPoint(target);
+          const aligned = screen.dipToScreenPoint(last);
+          if (
+            driver.active() !== wheelWindow ||
+            driver.pointerWindow(aligned) !== wheelWindow
+          )
+            throw new Changed("Could not confirm the scroll window.");
+          wheelOrigin = point;
+          wheelTarget = aligned;
+          await driver.move(aligned);
+          // Allow Windows to deliver WM_MOUSEMOVE before the wheel tick.
+          await delay(45);
+          observed = await check();
+          // Electron rounds logical points differently across displays.
+          // Only adopt that rounding if Win32 confirms the exact pixel.
+          if (wheelMoved(wheelPoint(observed)))
+            throw Error("Paused · You took control");
+          last = observed;
+        }
+      }
       if (pointerInput) {
         if (visibility.park(last)) {
           await delay(35);
@@ -2671,8 +2718,24 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
             : [{ dy: s.dy }];
         for (const tick of wheel) {
           if (tick.delay) await delay(tick.delay);
-          await check();
+          const point = await check();
+          const physical = scopedWheel && wheelPoint(point);
+          if (
+            scopedWheel &&
+            (!wheelWindow ||
+              driver.active() !== wheelWindow ||
+              wheelMoved(physical) ||
+              driver.pointerWindow(physical) !== wheelWindow ||
+              driver.pressing?.())
+          )
+            throw new Changed("Could not confirm the scroll window.");
           await driver.scroll(tick.dy);
+        }
+        if (home) {
+          // Keep the pointer over the intended pane until the browser has
+          // dispatched the wheel event. Never repeat an unverified scroll.
+          await delay(80);
+          await putBack();
         }
       }
       if (a === "press") {
@@ -3560,8 +3623,16 @@ function queueFollowUp(input) {
   return true;
 }
 function directOpen(text) {
-  if (process.platform !== "win32" || isWorkflow(text) || desktopRequest(text))
-    return false;
+  if (process.platform !== "win32" || isWorkflow(text)) return false;
+  // Keep foreground permission through the first launch of a plan too.
+  // Minimizing the dashboard first can activate an unrelated window.
+  const task = desktopRequest(text);
+  if (task)
+    return (
+      task.kind === "plan" &&
+      task.steps[0]?.kind === "local" &&
+      task.steps[0].step?.action === "open"
+    );
   return local(jiwa.splitCommand(text)[0], config.language)?.action === "open";
 }
 async function run(input, after) {
@@ -3713,7 +3784,7 @@ async function run(input, after) {
                 : undefined,
             );
       if (token === epoch) {
-        shortcuts.completed(step);
+        if (result !== movedTargetNote) shortcuts.completed(step);
         const done = tr("Done");
         // Advice about the numbers isn't a success. It goes in the bar.
         // So is another app opening in place of the one asked for.

@@ -21,7 +21,7 @@ async function smoke(count, voice, newTabOnly = false) {
     const file = path.join(profile, String(i) + ".html");
     fs.writeFileSync(
       file,
-      "<title>" +
+      "<style>body{min-height:4000px}</style><script>addEventListener('scroll',()=>{if(scrollY>0&&!document.title.includes(' scrolled'))document.title+=' scrolled'})</script><title>" +
         prefix +
         "-" +
         i +
@@ -55,8 +55,25 @@ async function smoke(count, voice, newTabOnly = false) {
   try {
     console.log(prefix);
     reader.prepare();
-    for (let i = 0; i < 300 && !focused(); i++) await wait(150);
-    await wait(950);
+    // Wait for this profile, even when Chrome launched behind the dashboard.
+    const desktop = new (require("../app/desktop-state").Desktop)();
+    for (let i = 0; i < 50; i++) {
+      await wait(200);
+      if (focused()) {
+        await wait(700);
+        if (focused()) break;
+      }
+      const mine = (await desktop.fresh()).find((win) => {
+        const pid = [0];
+        return (
+          win.title.includes(prefix) &&
+          owner(BigInt(win.id), pid) &&
+          pid[0] === chrome.pid &&
+          chrome.exitCode === null
+        );
+      });
+      if (mine) await desktop.focus(mine);
+    }
     if (!focused()) throw Error("Test window not focused");
     console.time("read");
     const view = await reader.read();
@@ -101,6 +118,16 @@ async function smoke(count, voice, newTabOnly = false) {
           2,
         );
         console.log("Named control clicked exactly once on synthetic page");
+        await voice("scroll", check);
+        let moved = false;
+        for (let i = 0; i < 10 && !moved; i++) {
+          await wait(100);
+          check();
+          const active = (await reader.read()).tabs.find((tab) => tab.selected);
+          moved = active?.name.includes(" clicked scrolled");
+        }
+        assert.ok(moved, "Scroll did not move the selected test page");
+        console.log("Real scroll verified on the selected Chrome page");
       }
       const opened = voice
         ? await voice("new_tab", check)

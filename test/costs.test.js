@@ -3,7 +3,10 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { hourly, geminiHourly, scenarios, table } = require("../scripts/costs");
 test("published spending examples match the calculator", () => {
-  const doc = fs.readFileSync(require.resolve("../docs/costs.md"), "utf8");
+  const doc = fs.readFileSync(
+    require("../scripts/reference-data")("docs/costs.md"),
+    "utf8",
+  );
   assert(doc.includes(table()));
   const regular = hourly(scenarios[1]);
   assert.equal(regular.realtime.toFixed(2), "1.33");
