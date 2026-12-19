@@ -598,3 +598,15 @@ test("open aliases resolve to listed programs and still run without review", () 
     assert.equal(needsReview(step), false, text);
   }
 });
+
+test("a slow dialog gets time to appear before the dependent action, without a second click", async () => {
+  const { guard, events } = setup({
+    screen: ["before", "before", "before", "dialog"],
+  });
+  await guard.observe("before");
+  await guard.before(click, noop);
+  assert.match(await guard.after(click, true), /screen changed/);
+  assert.equal(guard.takeFrame(), "dialog");
+  assert.equal(events.filter((e) => e === "press").length, 1);
+  assert.equal(guard.unverified, false);
+});

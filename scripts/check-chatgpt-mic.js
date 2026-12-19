@@ -74,11 +74,35 @@ require("../app/main");
   const bar = await until(() => find("bar.html"));
   const js = (s) => hub.webContents.executeJavaScript(s);
   await until(() => threads.length);
+  await js(
+    "document.querySelector('[data-tab=voice]').click(); document.getElementById('checkMic').click()",
+  );
+  await until(() => js("!document.getElementById('micLevel').hidden"));
+  assert.equal(blocks, 0);
+  await until(() =>
+    js(
+      "document.getElementById('micResult').textContent.includes('picking up sound')",
+    ),
+  );
+  assert.equal(await js("document.getElementById('micLevel').hidden"), true);
+  assert.equal(blocks, 0);
+  await js("document.getElementById('checkMic').click()");
+  await until(() => js("!document.getElementById('micLevel').hidden"));
+  await js("document.querySelector('[data-tab=home]').click()");
+  assert.equal(await js("document.getElementById('micLevel').hidden"), true);
+  console.log("Local mic level, auto-stop and navigation cleanup passed");
   await bar.webContents.executeJavaScript(
-    "navigator.mediaDevices.getDisplayMedia=async()=>document.createElement('canvas').captureStream(1);true",
+    `navigator.mediaDevices.getDisplayMedia=async()=>document.createElement('canvas').captureStream(1);
+     const openTestDevice = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+     window.attempts = 0;
+     navigator.mediaDevices.getUserMedia=async options=>{
+       if (++window.attempts === 1) throw new DOMException("busy", "NotReadableError");
+       return openTestDevice(options);
+     };true`,
   );
   await js("document.getElementById('mic').click()");
   await until(() => blocks > 5);
+  assert.equal(await bar.webContents.executeJavaScript("window.attempts"), 2);
   assert.deepEqual(threads, ["gpt-6.2-sol", "gpt-6.3-astra"]);
   assert.equal(await js("pilot.send('state').then(s=>s.voice)"), true);
   await js("pilot.send('stop')");

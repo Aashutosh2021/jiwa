@@ -393,7 +393,8 @@ test("other Whisper commands go to ChatGPT as text with a fresh frame, even on a
     const { bot, events, push } = withWhisper(() => text, Mock);
     await bot.voiceReady();
     push(8, true);
-    push(12);
+    // A partial command can be continued past the short navigation pause.
+    push(44);
     await tick();
     assert.deepEqual(events, []);
     push(1);

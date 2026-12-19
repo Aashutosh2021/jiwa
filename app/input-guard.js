@@ -107,6 +107,18 @@ function windowsTyping(held) {
   return !windowsKeys(held).next().done;
 }
 
+// Windows can briefly report no foreground window during handover. Wait for
+// an identified window only. A different visible window ends the wait now.
+async function waitForWindow(active, expected, check, delay) {
+  let window = active();
+  for (let i = 0; !window && expected && i < 20; i++) {
+    await delay(15);
+    await check();
+    window = active();
+  }
+  return window;
+}
+
 // Notepad can repeat the last VK_PACKET character in a burst. Give the
 // receiving window time to process each code point, including surrogate pairs.
 // The caller must supply the window selected before any approval wait.
@@ -182,6 +194,7 @@ module.exports = {
   watchSettling,
   alignWindowsPointer,
   windowsTyping,
+  waitForWindow,
   typeWindowsText,
   waitForApprovalRelease,
   waitForEnterRelease,

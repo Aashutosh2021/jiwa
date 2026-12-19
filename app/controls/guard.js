@@ -106,6 +106,7 @@ class Guard {
     delay = wait,
     reviewMode = () => "all",
     front = () => null,
+    activeWindow = () => null,
   }) {
     Object.assign(this, {
       access,
@@ -117,6 +118,7 @@ class Guard {
       delay,
       reviewMode,
       front,
+      activeWindow,
     });
     this.reset();
   }
@@ -205,7 +207,7 @@ class Guard {
     const frame = await this.read();
     signal.throwIfAborted();
     if (!frame || hit([item], item.x, item.y) !== item) stale();
-    this.observation = { frame, map: [item] };
+    this.observation = { frame, map: [item], window: this.activeWindow() };
   }
   async point(text, language) {
     const target = pointTarget(text, language);
@@ -235,7 +237,11 @@ class Guard {
       this.access.close();
       return "";
     }
-    const current = (this.observation = { frame, map: this.map() });
+    const current = (this.observation = {
+      frame,
+      window: this.activeWindow(),
+      map: this.map(),
+    });
     if (!share) return "";
     const controls = await current.map;
     return this.observation === current ? hints(controls) : "";
@@ -245,6 +251,8 @@ class Guard {
   // review, so nothing more leaves the computer.
   async aim(step) {
     const { signal, observation } = this;
+    if (observation?.window && this.activeWindow() !== observation.window)
+      stale();
     if (step.action.includes("click") && step.target && step.x == null) {
       const item = findLabel(await (observation?.map || this.map()), {
         label: step.target,
@@ -287,6 +295,8 @@ class Guard {
   // in the same window. A matching screenshot patch alone is insufficient.
   async refind(step, check) {
     const { signal, observation } = this;
+    if (observation?.window && this.activeWindow() !== observation.window)
+      return null;
     this.cached = null;
     const previous = await observation?.map;
     signal.throwIfAborted();
@@ -297,14 +307,23 @@ class Guard {
     const label = sameName ? old.name : step.target;
     if (!label) return null;
     await check();
-    await this.delay(110);
-    await check();
-    const frame = await this.read();
-    signal.throwIfAborted();
-    if (!frame) return null;
-    const items = await this.map();
-    signal.throwIfAborted();
-    await check();
+    let frame, items;
+    // A busy app sometimes exposes an empty tree while drawing. Retry only
+    // the read. A conflicting, ambiguous or changed identity is final.
+    for (const ms of [110, 165]) {
+      await this.delay(ms);
+      signal.throwIfAborted();
+      await check();
+      if (observation.window && this.activeWindow() !== observation.window)
+        return null;
+      frame = await this.read();
+      signal.throwIfAborted();
+      if (!frame) return null;
+      items = await this.map();
+      signal.throwIfAborted();
+      await check();
+      if (items.length || (await this.looked)) break;
+    }
     const item = findLabel(items, { label });
     if (
       !item ||
@@ -312,10 +331,11 @@ class Guard {
       (sameName && item.role !== old.role) ||
       (!step.target && item.target.control.id !== old.target.control.id) ||
       hit(items, item.x, item.y) !== item ||
-      observation !== this.observation
+      observation !== this.observation ||
+      (observation.window && this.activeWindow() !== observation.window)
     )
       return null;
-    this.observation = { frame, map: items };
+    this.observation = { frame, map: items, window: observation.window };
     return { ...step, x: item.x, y: item.y };
   }
   takeFrame() {
@@ -337,6 +357,12 @@ class Guard {
         "Nothing was sent: the last input was not checked yet. Look at the new screenshot first.",
       );
     const click = step.action.includes("click");
+    if (
+      click &&
+      observation?.window &&
+      this.activeWindow() !== observation.window
+    )
+      stale();
     const item =
       click && step.x != null && observation
         ? hit(await (observation.map ??= this.map()), step.x, step.y)
@@ -357,7 +383,7 @@ class Guard {
     signal.throwIfAborted();
     if (!frame) stale();
     if (!observation && !this.observation)
-      this.observation = { frame, map: null };
+      this.observation = { frame, map: null, window: this.activeWindow() };
     // A saved sequence can outlive the connection for which someone
     // reduced model prompts. Always review its sensitive steps.
     const app = review ? this.front() : null;
@@ -451,11 +477,13 @@ class Guard {
       if (paused) throw paused;
       signal.throwIfAborted();
       // A timed-out activation may have succeeded. Never send a second click.
-      if (!ok)
+      if (!ok) {
+        this.uncertainClick();
         throw halt(
           "Paused · Couldn’t confirm this button. No second click was sent.",
-          "The button was pressed but its result could not be confirmed. Look at the new screenshot and press it again only if it clearly did not work.",
+          "The button press could not be confirmed. Do not repeat it. Inspect the new screenshot before continuing.",
         );
+      }
       return { pressed: true };
     }
     return { frame, target: item.target, reviewed };
@@ -488,7 +516,11 @@ class Guard {
       )
     )
       return null;
-    this.observation = { frame, map: Promise.resolve(items) };
+    this.observation = {
+      frame,
+      map: Promise.resolve(items),
+      window: this.activeWindow(),
+    };
     this.attempt = signature(next, found.item);
     await check();
     signal.throwIfAborted();
@@ -496,12 +528,15 @@ class Guard {
   }
   async recheck({ target, frame, reviewed = false }, step, point) {
     const { signal } = this;
+    const window = this.observation?.window;
+    if (window && this.activeWindow() !== window) stale(reviewed);
     if (target) {
       const verified = await this.access.run(
         "matches",
         point ? { ...target, point } : target,
       );
       signal.throwIfAborted();
+      if (window && this.activeWindow() !== window) stale(reviewed);
       // A slow or flaky accessibility read is not proof of change. Accept
       // an unreviewed click only if the picture there still matches. An
       // approved target must be confirmed exactly.
@@ -510,6 +545,7 @@ class Guard {
         if (this.reviewMode() === "never") stale();
         const now = await this.read();
         signal.throwIfAborted();
+        if (window && this.activeWindow() !== window) stale();
         if (!this.patchMatches(frame, now, step)) stale();
         return;
       }
@@ -520,7 +556,16 @@ class Guard {
     signal.throwIfAborted();
     const now = await this.read();
     signal.throwIfAborted();
-    if (!this.patchMatches(frame, now, step)) stale(reviewed);
+    if (
+      (window && this.activeWindow() !== window) ||
+      !this.patchMatches(frame, now, step)
+    )
+      stale(reviewed);
+  }
+  uncertainClick() {
+    this.unverified = this.unverifiedClick = true;
+    this.retry = this.attempt;
+    this.observation = this.cached = null;
   }
   async after(step, more) {
     if (!mutates(step)) return "";
@@ -544,8 +589,16 @@ class Guard {
       (local && this.patchMatches(observation.frame, frame, step));
     let frame = await next();
     let same = unchanged(frame);
-    if (same) {
-      await this.delay(120);
+    // A slow dialog should not cause the next step to land on the old UI.
+    // Poll for visual feedback only, without resending input.
+    for (const ms of more && (local || step.action === "open")
+      ? [120, 180, 260]
+      : [120]) {
+      if (!same) break;
+      // If only unrelated areas are moving, a full-screen refresh is already
+      // available to the model. Don't keep waiting on a ticking clock.
+      if (ms > 120 && frame !== observation.frame) break;
+      await this.delay(ms);
       frame = await next();
       same = unchanged(frame);
     }
@@ -555,7 +608,7 @@ class Guard {
     this.cached = { frame, at: performance.now() };
     // Another complete call can arrive in this same model response.
     // Keep its baseline, but never reuse the previous control identities.
-    this.observation = { frame, map: null };
+    this.observation = { frame, map: null, window: this.activeWindow() };
     return this.unverified
       ? (local ? uncertainClick : uncertain) +
           (more ? " Remaining actions were skipped." : "")

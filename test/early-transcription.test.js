@@ -264,3 +264,74 @@ test("a remote audio provider gets no speculative request", async () => {
   assert.equal(signals.length, 0);
   assert.deepEqual(actions, []);
 });
+
+test("a 400 ms hesitation keeps an incomplete click open for a correction", async () => {
+  const { input, actions, signals, errors } = setup(LocalVision, (n) =>
+    n === 1 ? "Click." : "Neeche karo.",
+  );
+  input(20);
+  await tick();
+  assert.deepEqual(actions, []);
+  input(8, true);
+  assert.equal(signals[0].aborted, true);
+  input(13);
+  await tick();
+  assert.deepEqual(actions, [{ action: "scroll", dy: 600 }]);
+  assert.deepEqual(errors, []);
+});
+test("checking a short command never consumes a scroll follow-up or commits a partial click", () => {
+  const { LocalCommands } = require("../app/commands");
+  const shortcuts = new LocalCommands();
+  shortcuts.completed({ action: "scroll", dy: -600 });
+  assert.equal(shortcuts.complete("click karo"), false);
+  assert.equal(shortcuts.complete("Type hello"), false);
+  assert.equal(shortcuts.complete("Chrome kholo"), true);
+  assert.equal(shortcuts.complete("a little more"), true);
+  assert.deepEqual(shortcuts.match("a little more"), {
+    action: "scroll",
+    dy: -200,
+  });
+});
+test("the local recognizer never executes a late guess after Stop in the extended pause", async () => {
+  const { client, input, signals, actions } = setup(
+    LocalVision,
+    () => "Click.",
+  );
+  input(25);
+  await tick();
+  client.close();
+  assert.equal(signals[0].aborted, true);
+  assert.deepEqual(actions, []);
+});
+test("self correction resolves exact app launches, leaving dictation and ambiguous text intact", () => {
+  const { correctedLaunch, declinedAction } = require("../app/commands");
+  assert.equal(
+    correctedLaunch("Chrome kholo… nahi, Paint kholo", "auto", "win32"),
+    "Paint kholo",
+  );
+  for (const literal of [
+    "Likho Chrome mat kholo",
+    "Type do not click",
+    "Chrome kholo nahi pata",
+    "Open chrome, no, write code",
+  ]) {
+    assert.equal(correctedLaunch(literal, "auto", "win32"), literal);
+    assert.equal(declinedAction(literal), false);
+  }
+});
+
+test("negated local speech does not start a fallback model turn", async () => {
+  for (const Client of [LocalVision, Vercel, CustomGateway]) {
+    const { client, input, actions, errors } = setup(
+      Client,
+      () => "Chrome mat kholo",
+    );
+    const replies = [];
+    client.done = (text) => replies.push(text);
+    input(45);
+    await tick();
+    assert.deepEqual(actions, []);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(replies, ["No action taken."]);
+  }
+});

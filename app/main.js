@@ -41,6 +41,8 @@ const {
 } = require("./languages");
 const {
   LocalCommands,
+  declinedAction,
+  correctedLaunch,
   folders,
   programs,
   validate,
@@ -154,6 +156,7 @@ const {
   movedDuringAction,
   watchSettling,
   alignWindowsPointer,
+  waitForWindow,
   typeWindowsText,
   displayMoved,
 } = require("./input-guard");
@@ -270,8 +273,13 @@ function packagedWhisper() {
   if (linux || process.env.OPENSKY_WHISPER_PORT) return;
   const server = new WhisperServer(packagedPrograms("whisper"));
   server.incomplete = !server.available();
-  // From source, people may not have built it. An installed app always has it.
-  if (server.incomplete && !app.isPackaged) return;
+  // Jiwa's small installers intentionally omit the optional voice pack.
+  // Keep a damaged pack isolated from external services, but never advertise
+  // it as ready. Preserve an explicit local-only choice even when unavailable.
+  if (server.incomplete) {
+    if (app.isPackaged) usePackagedWhisper(server);
+    return;
+  }
   whisper = server;
   usePackagedWhisper(server);
 }
@@ -453,6 +461,7 @@ const guard = new Guard({
   },
   showLabel: mark,
   read: () => media("frame"),
+  activeWindow: () => driver.active?.(),
   front: frontApp,
   approve: async (proposal) => {
     let keyboard = false;
@@ -1501,10 +1510,11 @@ async function runBatch(steps, localOnly, resolveStep, expectedWindow) {
     if (executing === token) executing = undefined;
   }
 }
-async function keyboardTarget(signal) {
+async function keyboardTarget(signal, expected, check) {
   signal.throwIfAborted();
   let target;
-  if (process.platform === "win32") target = driver.active();
+  if (process.platform === "win32")
+    target = await waitForWindow(driver.active, expected, check, delay);
   else if (driver.keyboardTarget) target = await driver.keyboardTarget(signal);
   else return null;
   signal.throwIfAborted();
@@ -1617,10 +1627,17 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
       }
       // Bind each key step before review. An earlier click may legitimately
       // select a window, but approval must never transfer to another one.
-      const target =
-        a === "type" || a === "press" ? await keyboardTarget(signal) : null;
+      const keys = a === "type" || a === "press";
+      const observedWindow = guard.observation?.window;
+      const target = keys
+        ? await keyboardTarget(signal, expectedWindow || observedWindow, check)
+        : null;
       if (expectedWindow && target !== expectedWindow)
         throw Error("Paused · You took control");
+      if (keys && observedWindow && target !== observedWindow)
+        throw new Changed();
+      const field =
+        keys && process.platform === "win32" ? driver.focusedControl?.() : null;
       const checkKeys = async () => {
         if (
           target &&
@@ -1630,8 +1647,15 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
           throw new Changed(tr("Paused · The target changed. Ask again."));
         // A focus lookup can itself await a helper. Check takeover again.
         await check();
-        if (process.platform === "win32" && driver.active() !== target)
-          throw new Changed(tr("Paused · The target changed. Ask again."));
+        if (process.platform === "win32") {
+          if (!driver.active())
+            await waitForWindow(driver.active, target, check, delay);
+          if (
+            driver.active() !== target ||
+            (field && driver.focusedControl() !== field)
+          )
+            throw new Changed(tr("Paused · The target changed. Ask again."));
+        }
       };
       const before =
         localOnly &&
@@ -2104,7 +2128,7 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
           typeWindowsText(
             s.text,
             driver,
-            check,
+            checkKeys,
             (ms) => {
               if (!localOnly && token === epoch) live?.typingPause?.(ms);
               return delay(ms);
@@ -2128,6 +2152,20 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
       askNext = false;
       if (guard.unverified) break;
     } catch (error) {
+      if (
+        inputSent &&
+        s.action.includes("click") &&
+        !localOnly &&
+        !resolveStep &&
+        !stoppedByPerson(error) &&
+        token === epoch &&
+        !signal.aborted
+      ) {
+        // A failed visual verification cannot tell us whether the native
+        // click succeeded. Block this attempt from being replayed.
+        guard.uncertainClick();
+        return "The click may have been sent but its result could not be confirmed. Do not repeat it. Inspect the new screenshot before continuing.";
+      }
       if (s?.action === "close_tab") {
         if (localOnly || stoppedByPerson(error) || reviewMode() !== "never")
           throw error;
@@ -2635,7 +2673,16 @@ async function startListening(requested, automatic) {
     bar.hide();
     if (requested !== epoch || bar.isDestroyed()) return;
     bar.showInactive();
-    if (!target || bar.isFocused() || driver.active() !== target) {
+    const current = await waitForWindow(
+      driver.active,
+      target,
+      () => {
+        if (requested !== epoch || bar.isDestroyed()) throw Error("Cancelled");
+      },
+      delay,
+    );
+    if (requested !== epoch || bar.isDestroyed()) return;
+    if (!target || bar.isFocused() || current !== target) {
       stop("Paused · Click the window you want to use, then try again.");
       return;
     }
@@ -2908,6 +2955,7 @@ async function run(input, after) {
   }
   // Do the first part now when it is a command of its own, and the rest after.
   if (!isWorkflow(input)) {
+    input = correctedLaunch(input, config.language);
     const [head, rest] = jiwa.splitCommand(input);
     if (rest && local(head, config.language)) {
       input = head;
@@ -2915,6 +2963,11 @@ async function run(input, after) {
     }
   }
   lastPart = input;
+  if (declinedAction(input)) {
+    dropChain();
+    finish("No action taken.", "note");
+    return;
+  }
   acted = false;
   changedStreak = 0;
   const command = numberCommand(
@@ -3381,6 +3434,12 @@ else
           trayOnly: process.platform === "win32" && config.show === "bar",
           toggleBar: () => toggle(true),
           taskSetting: async (op, value, win) => {
+            if (
+              op === "chatAudio" &&
+              provider() === "chatgpt" &&
+              typeof value === "boolean"
+            )
+              change("localVoice", !value);
             if (op === "spaceShortcuts" && typeof value === "boolean") {
               write({ ...config, spaceShortcuts: value });
               updateSpaceWatch();
@@ -3439,6 +3498,9 @@ else
                   ? modelSettings(config, providerEnv)[provider()] || chosen
                   : "",
             direct: configured() && hearsDirectly() && config.voice !== false,
+            chatAudio: !config.localVoice,
+            voiceEnabled: config.voice !== false,
+            packagedSpeech: !!whisper,
             active: !!(busy || voice || reviewing()),
             voice: !!voice,
             muted: !!muted,

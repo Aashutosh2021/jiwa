@@ -2,7 +2,13 @@ const { conversation } = require("./conversation");
 const { Speech, noTranscript } = require("./speech");
 const { readMessage, IncompleteResponseError } = require("./chat-stream");
 const { instructions } = require("./realtime");
-const { tool, validate, LocalCommands } = require("./commands");
+const {
+  tool,
+  validate,
+  LocalCommands,
+  declinedAction,
+  correctedLaunch,
+} = require("./commands");
 
 // This check only adds a hint to the displayed answer. Some gateways leave
 // a closing tool tag and an extra brace after the JSON. Never dispatch it.
@@ -94,6 +100,8 @@ class ChatCompletions {
         if (turn.signal.aborted) return;
         if (!text) return noTranscript(this);
         this.partial?.(text);
+        if (declinedAction(text)) return this.done("No action taken.");
+        text = correctedLaunch(text, this.language);
         const workflow = this.workflow?.(text);
         if (workflow) {
           const result = await workflow;

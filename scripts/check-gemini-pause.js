@@ -228,11 +228,13 @@ require("../app/main");
   await until(() =>
     barJS("replySources.size === 1 && context.state === 'running'"),
   );
-  assert.equal(
-    await js(
-      "document.getElementById('hint').textContent.includes('test audio')",
-    ),
-    true,
+  await until(() =>
+    js("document.getElementById('hint').textContent.includes('test audio')"),
+  );
+  await js("pilot.send('state').then(paint)");
+  assert.match(
+    await js("document.getElementById('hint').textContent"),
+    /test audio/,
   );
   await client.receive({ started: true });
   await until(() => barJS("replySources.size === 0"));

@@ -4,7 +4,14 @@ const { createInterface } = require("node:readline");
 const { homedir, tmpdir } = require("node:os");
 const { join, dirname, delimiter } = require("node:path");
 const { existsSync, realpathSync } = require("node:fs");
-const { tool, validate, maxSteps, LocalCommands } = require("./commands");
+const {
+  tool,
+  validate,
+  maxSteps,
+  LocalCommands,
+  declinedAction,
+  correctedLaunch,
+} = require("./commands");
 const { ready, transcribe } = require("./local-services");
 const { instructions } = require("./realtime");
 const { Speech, noTranscript } = require("./speech");
@@ -214,6 +221,7 @@ class Subscription {
         (audio, signal) =>
           transcribe(audio, this.request, signal, this.language, this.tr),
         this.partial && ((text) => this.partial(text)),
+        (text) => this.shortcuts.complete(text, this.language),
       );
     }
     this.ready = this.start();
@@ -305,6 +313,8 @@ class Subscription {
       this.voiceTurn = null;
       if (!text) return noTranscript(this);
       this.partial?.(text);
+      if (declinedAction(text)) return this.done("No action taken.");
+      text = correctedLaunch(text, this.language);
       const workflow = this.workflow?.(text);
       if (workflow) {
         const result = await workflow;

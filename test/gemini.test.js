@@ -1568,3 +1568,71 @@ test("only unique, confident, whole lines can refine a label", () => {
   assert.deepEqual(link(copy), { x: 150, y: 200 });
   assert.equal(link([...copy, ...copyLink]), null);
 });
+
+test("a wait or a new ID cannot replay the same Gemini input", async (t) => {
+  const { bot, actions } = setup(t);
+  await start(bot);
+  await bot.ask("Fill the form");
+  const input = { action: "type", text: "Sample" };
+  await bot.receive({
+    calls: [desktopCall("one", input), desktopCall("two", input)],
+  });
+  await bot.receive({
+    calls: [desktopCall("wait", { action: "wait", ms: 150 })],
+  });
+  await bot.receive({ calls: [desktopCall("three", input)] });
+  assert.equal(actions.flat().filter((s) => s.action === "type").length, 1);
+});
+test("mixed replay and new tool IDs stop without repeating input or dropping voice", async (t) => {
+  const { bot, actions, errors, answers } = setup(t);
+  await start(bot);
+  await bot.ask("Fill the form");
+  const first = desktopCall("one", { action: "type", text: "Sample" });
+  await bot.receive({ calls: [first] });
+  await bot.receive({
+    calls: [first, desktopCall("two", { action: "press", text: "enter" })],
+  });
+  assert.equal(actions.length, 1);
+  assert.equal(errors.length, 0);
+  assert.match(answers.at(-1), /already ran/);
+});
+test("a failed or uncertain click stops dependent parallel calls", async (t) => {
+  for (const output of [
+    "The click step did not work: lost target.",
+    "No visible change near the click.",
+  ]) {
+    let called = 0;
+    const { bot } = setup(t, "gemini", {
+      act: async () => {
+        called++;
+        return output;
+      },
+    });
+    await start(bot);
+    await bot.ask("Fill the form");
+    await bot.receive({
+      calls: [
+        desktopCall("one", { action: "click", x: 100, y: 200 }),
+        desktopCall("two", { action: "type", text: "Sample" }),
+      ],
+    });
+    assert.equal(called, 1);
+  }
+});
+test("Gemini respects a negated launch and uses the final explicitly corrected app", async (t) => {
+  for (const text of [
+    "Do not open 4 browsers",
+    "Chrome mat kholo",
+    "Chrome kholo, nahi, calculator kholo",
+  ]) {
+    const { bot, actions } = setup(t);
+    await start(bot);
+    await bot.ask(text);
+    await bot.receive({
+      calls: [desktopCall("launch", { action: "open", text: "chrome" })],
+    });
+    if (text.includes("calculator"))
+      assert.equal(actions[0][0].text, "calculator");
+    else assert.deepEqual(actions, []);
+  }
+});

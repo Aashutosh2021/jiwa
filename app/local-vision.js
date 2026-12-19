@@ -1,5 +1,11 @@
 const { conversation } = require("./conversation");
-const { LocalCommands, validate, tool } = require("./commands");
+const {
+  LocalCommands,
+  validate,
+  tool,
+  declinedAction,
+  correctedLaunch,
+} = require("./commands");
 const { pointTarget } = require("./controls/map");
 const { instructions } = require("./realtime");
 
@@ -137,6 +143,7 @@ class LocalVision {
       (audio, signal) =>
         transcribe(audio, this.request, signal, this.language, this.tr),
       this.partial && ((text) => this.partial(text)),
+      (text) => this.shortcuts.complete(text, this.language),
     );
   }
   voiceReady() {
@@ -242,6 +249,8 @@ class LocalVision {
         if (signal.aborted) return;
         if (!text) return noTranscript(this);
         this.partial?.(text);
+        if (declinedAction(text)) return this.done("No action taken.");
+        text = correctedLaunch(text, this.language);
         const workflow = this.workflow?.(text);
         if (workflow) {
           const result = await workflow;

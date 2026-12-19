@@ -16,10 +16,21 @@ for (const i of all("[data-icon]"))
 for (let i = 0; i < 5; i++) $("wave").append(document.createElement("b"));
 let modeChosen = false;
 let current = {},
+  heard = "",
   toastTimer,
   lab = false,
   dictating = false;
+const stopMicCheck = microphoneCheck(
+  $("checkMic"),
+  $("micLevel"),
+  $("micResult"),
+);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stopMicCheck();
+});
+window.addEventListener("pagehide", () => stopMicCheck());
 function tab(id) {
+  if (id !== "voice") stopMicCheck();
   for (const s of all("section")) s.hidden = s.id !== id;
   for (const b of all("nav button"))
     b.classList.toggle("selected", b.dataset.tab === id);
@@ -175,6 +186,24 @@ function paint(d) {
   }
   const wake = d.wake !== "off",
     listening = d.voice || dictating || d.wake === "awake";
+  const occupied = !!(d.active || wake || listening || d.startingMic);
+  if (occupied) stopMicCheck();
+  $("checkMic").disabled = occupied;
+  $("checkMic").title = occupied
+    ? "Stop listening and finish the current task first."
+    : "";
+  $("chatAudioOption").hidden = d.provider !== "chatgpt";
+  $("chatAudio").disabled = occupied;
+  $("chatAudio").checked = !!d.chatAudio;
+  $("chatAudioHint").textContent =
+    d.voiceEnabled === false
+      ? "Enable Voice in Settings first."
+      : d.chatAudio
+        ? "Voice requests send audio and screen images to ChatGPT. Jiwa selects an audio-capable model for the mic."
+        : "Direct audio is off. Turning it on sends microphone audio to ChatGPT during voice requests." +
+          (d.packagedSpeech
+            ? ""
+            : " This build has no bundled Whisper. You can still type.");
   $("privacy").textContent = d.startingMic
     ? "Mic starting"
     : d.muted
@@ -198,6 +227,24 @@ function paint(d) {
             : wake
               ? "Say “Hey Jiwa”"
               : "What can I do for you?";
+  // Parking the bar to capture a frame triggers a visibility sync. Keep the
+  // live transcript through that repaint, and clear it with the turn.
+  if (
+    !d.voice ||
+    d.muted ||
+    [
+      "reply",
+      "done",
+      "missed",
+      "paused",
+      "stop",
+      "error",
+      "ended",
+      "notice",
+    ].includes(d.kind)
+  )
+    heard = "";
+  else if (d.kind === "heard") heard = d.text;
   $("hint").textContent = d.startingMic
     ? "Wait for Listening before speaking."
     : d.muted
@@ -231,10 +278,8 @@ function paint(d) {
     b.textContent = wake ? "Turn off Hey Jiwa" : "Enable “Hey Jiwa”";
   $("mode").disabled = wake;
   $("liveReplies").checked = d.liveReplies !== false;
-  if (d.kind === "heard") {
-    $("hint").textContent = "Heard · " + d.text;
-    return;
-  }
+  if (heard) $("hint").textContent = "Heard · " + heard;
+  if (d.kind === "heard") return;
   if (d.kind === "dictating" && d.text.startsWith("Say your"))
     $("hint").textContent = d.text;
   if (d.text) {
@@ -251,6 +296,7 @@ function paint(d) {
   }
 }
 async function action(op, data) {
+  if (op !== "state") stopMicCheck();
   try {
     const d = await pilot.send(op, data);
     if (typeof d === "string") {
@@ -265,6 +311,10 @@ async function action(op, data) {
   }
 }
 pilot.watch(paint);
+$("chatAudio").onchange = async () => {
+  if (!(await action("chatAudio", $("chatAudio").checked)))
+    await action("state");
+};
 $("routine").onchange = async () => {
   await action("routine", $("routine").checked);
   await action("state");

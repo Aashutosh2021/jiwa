@@ -129,6 +129,21 @@ function windows() {
   );
   const send = lib.func("uint32_t SendInput(uint32_t, const void *, int)");
   const active = lib.func("void *GetForegroundWindow()");
+  const threadInfo = lib.func("int GetGUIThreadInfo(uint32_t, void *)");
+  // GUITHREADINFO has two DWORDs, six HWNDs and a RECT. Read only the
+  // focused HWND. Never read the field value, window title or clipboard.
+  const pointerSize = process.arch === "ia32" ? 4 : 8;
+  const gui = Buffer.alloc(24 + 6 * pointerSize);
+  gui.writeUInt32LE(gui.length);
+  function focusedControl() {
+    if (!threadInfo(0, gui)) return null;
+    const offset = 8 + pointerSize;
+    return (
+      (pointerSize === 8
+        ? gui.readBigUInt64LE(offset)
+        : gui.readUInt32LE(offset)) || null
+    );
+  }
   const focus = lib.func("int SetForegroundWindow(void *)");
   const lastInput = lib.func("int GetLastInputInfo(void *)");
   const tick = ffi.load("kernel32.dll").func("uint32_t GetTickCount()");
@@ -153,6 +168,7 @@ function windows() {
   }
   return {
     active,
+    focusedControl,
     isWindow: lib.func("int IsWindow(void *)"),
     focus,
     typing: () => windowsTyping(held),

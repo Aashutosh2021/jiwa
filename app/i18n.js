@@ -608,8 +608,8 @@ const korean = {
   "Scroll to the end first": "먼저 끝까지 스크롤하세요",
   "Starting voice…": "음성 인식 시작 중…",
 
-  "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.":
-    "Opensky의 음성 인식 구성 요소가 일부 없습니다. 사용하려면 Opensky를 다시 설치하세요. 텍스트 입력은 계속 사용할 수 있습니다.",
+  "Local Whisper is unavailable in this Jiwa installation. You can type, or choose direct ChatGPT audio in Voice if your model supports it.":
+    "이 Jiwa 설치에서는 로컬 Whisper를 사용할 수 없습니다. 텍스트를 입력하거나 모델이 지원하는 경우 음성에서 ChatGPT 직접 오디오를 선택하세요.",
   "Voice couldn’t start. Try again, or reopen Opensky. You can still type.":
     "음성 인식을 시작하지 못했습니다. 다시 시도하거나 Opensky를 다시 여세요. 텍스트 입력은 계속 사용할 수 있습니다.",
   "Voice stopped unexpectedly. Try again.":
@@ -1314,8 +1314,8 @@ const simplifiedChinese = {
   "Scroll to the end first": "请先滚动到末尾",
   "Starting voice…": "正在启动语音识别…",
 
-  "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.":
-    "Opensky 的语音识别组件不完整。要使用语音，请重新安装 Opensky。仍可输入文字。",
+  "Local Whisper is unavailable in this Jiwa installation. You can type, or choose direct ChatGPT audio in Voice if your model supports it.":
+    "此 Jiwa 安装版本无法使用本地 Whisper。你可以输入文字，或在模型支持时在语音设置中选择直接向 ChatGPT 发送音频。",
   "Voice couldn’t start. Try again, or reopen Opensky. You can still type.":
     "无法启动语音识别。请重试或重新打开 Opensky。仍可输入文字。",
   "Voice stopped unexpectedly. Try again.": "语音识别意外停止。请重试。",
@@ -2077,8 +2077,8 @@ const traditionalChinese = {
   "Scroll to the end first": "請先捲動到最後",
   "Starting voice…": "正在啟動語音辨識…",
 
-  "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.":
-    "Opensky 的語音辨識元件不完整。若要使用語音，請重新安裝 Opensky。仍可輸入文字。",
+  "Local Whisper is unavailable in this Jiwa installation. You can type, or choose direct ChatGPT audio in Voice if your model supports it.":
+    "此 Jiwa 安裝版本無法使用本機 Whisper。你可以輸入文字，或在模型支援時在語音設定中選擇直接向 ChatGPT 傳送音訊。",
   "Voice couldn’t start. Try again, or reopen Opensky. You can still type.":
     "無法啟動語音辨識。請再試一次或重新開啟 Opensky。仍可輸入文字。",
   "Voice stopped unexpectedly. Try again.": "語音辨識意外停止。請再試一次。",

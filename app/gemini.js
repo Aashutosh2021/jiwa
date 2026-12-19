@@ -1,7 +1,13 @@
 const WebSocket = require("ws");
 const { isDeepStrictEqual } = require("node:util");
 const { setTimeout: delay } = require("node:timers/promises");
-const { validate, local, launchRequest } = require("./commands");
+const {
+  validate,
+  local,
+  launchRequest,
+  declinedAction,
+  correctedLaunch,
+} = require("./commands");
 const { matchLabel, readWords } = require("./pointing");
 const { isLoud } = require("./speech");
 const { google, router } = require("./gemini-wire");
@@ -364,6 +370,8 @@ class Gemini {
   // Only constrain the next tool call. A transcript never triggers input by itself.
   expect(turn, raw) {
     if (turn.rounds || typeof raw !== "string") return;
+    raw = correctedLaunch(raw, this.language);
+    turn.declined = declinedAction(raw);
     const text = raw
       .trim()
       .replace(/[.!?]+$/, "")
@@ -570,7 +578,10 @@ class Gemini {
       this.send(message);
   }
   async execute(turn, calls) {
-    if (calls.every((c) => this.seen.has(c.id))) return;
+    // Replayed packets can contain both a completed call and a new one.
+    // Never treat a partially replayed group as a fresh plan.
+    const replay = calls.filter((c) => this.seen.has(c.id));
+    if (replay.length === calls.length) return;
     const single = !!(turn.builtin || turn.target);
     if (single && turn.pending) return;
     // A call that overlaps a running one, or one past the step limit, is
@@ -607,8 +618,7 @@ class Gemini {
         c.name !== "desktop" ||
         typeof c.id !== "string" ||
         !c.id ||
-        ids.has(c.id) ||
-        this.seen.has(c.id)
+        ids.has(c.id)
       )
         throw Error("Invalid Gemini Live tool call.");
       ids.add(c.id);
@@ -627,6 +637,11 @@ class Gemini {
       this.done(message);
       this.renewIfIdle();
     };
+    if (turn.declined) return decline("No action taken.");
+    if (replay.length)
+      return decline(
+        "Part of this request already ran. Check the result before continuing.",
+      );
     const proposed = (c) => {
       // The exact user-named app is authoritative. An early click, Win+R,
       // or an invalid app alias must not reach the pre-launch desktop.
@@ -711,9 +726,13 @@ class Gemini {
     }
     // Live providers can retry an action with a new call ID before the
     // updated screen arrives. Don't apply an identical input twice.
-    const repeat =
-      batches.flat().some((s) => s.action !== "wait") &&
-      isDeepStrictEqual(turn.previous, batches);
+    const previous = turn.previous || [];
+    const actions = batches.filter((steps) =>
+      steps.some((s) => s.action !== "wait"),
+    );
+    const repeated = (steps) =>
+      previous.some((sent) => isDeepStrictEqual(sent, steps));
+    const repeat = actions.length > 0 && actions.every(repeated);
     if (repeat && turn.skipped) {
       this.turn = null;
       clearTimeout(this.timer);
@@ -721,8 +740,10 @@ class Gemini {
       this.renewIfIdle();
       return;
     }
-    turn.previous = batches;
-    turn.skipped = repeat;
+    // Only remember dispatched actions. A wait or a skipped sibling in
+    // a response must not reset protection against replay.
+    const dispatched = [];
+    if (actions.length) turn.skipped = repeat;
     turn.pending = ids;
     turn.toolTurn = this.direct;
     turn.rounds += calls.length;
@@ -748,7 +769,10 @@ class Gemini {
           });
           continue;
         }
-        const skip = repeat || (i > 0 && single);
+        const duplicate = dispatched.some((earlier) =>
+          isDeepStrictEqual(earlier, steps),
+        );
+        const skip = repeated(steps) || duplicate || (i > 0 && single);
         let input = steps;
         // "This window" after a verified launch refers to the new window.
         // For a standalone command it refers to the foreground at speech time.
@@ -783,6 +807,10 @@ class Gemini {
           return decline(
             "The target window changed. Which window should I continue in?",
           );
+        }
+        if (!skip && steps.some((s) => s.action !== "wait")) {
+          dispatched.push(steps);
+          turn.previous = dispatched;
         }
         let output = skip
           ? "This action already ran. The duplicate was skipped. Stop and wait for a new request."
@@ -828,6 +856,11 @@ class Gemini {
         }
         needsScreen =
           missed ||
+          failed ||
+          skip ||
+          /No visible change|Remaining actions were skipped|Nothing was sent|could not be confirmed|typing stopped|key was not sent/i.test(
+            output || "",
+          ) ||
           input.some(
             (s) =>
               [

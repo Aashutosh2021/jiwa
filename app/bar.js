@@ -385,9 +385,25 @@ async function startVoice(automatic) {
   if (v !== version || !session) return;
   voice = true;
   show("working", tr("Starting voice…"));
-  const mic = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-  });
+  const openMic = () =>
+    navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+      },
+    });
+  let mic;
+  try {
+    mic = await openMic();
+  } catch (error) {
+    // A wake listener may still be releasing the device. Retry once only
+    // on transient hardware errors. Never repeat a permission request.
+    if (!["AbortError", "NotReadableError"].includes(error.name)) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (v !== version) return;
+    mic = await openMic();
+  }
   if (v !== version) {
     mic.getTracks().forEach((t) => t.stop());
     return;

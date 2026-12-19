@@ -324,6 +324,34 @@ function local(input, language, platform = process.platform) {
   return quickCommand(input, language);
 }
 
+// Resolve self-corrections only when BOTH halves name an exact supported
+// application. Dictated text, filenames and arbitrary model responses stay intact.
+function correctedLaunch(input, language, platform = process.platform) {
+  const pair = input
+    .trim()
+    .split(/[,.\s…।]+(?:no|nahi|nahin|नहीं|नही)[,.\s…।]+/iu);
+  if (
+    pair.length !== 2 ||
+    local(pair[0], language, platform)?.action !== "open"
+  )
+    return input;
+  return local(pair[1], language, platform)?.action === "open"
+    ? pair[1]
+    : input;
+}
+function declinedAction(input) {
+  const words = spoken(input).replace(/^(?:jiwa|bhai|please)[, ]+/, "");
+  if (/^(?:type|likho|लिखो|write|dictate)\s/i.test(words)) return false;
+  return (
+    /^(?:do not|don['’]?t|never) (?:open|launch|start|click|close|send|delete|type)\b/i.test(
+      words,
+    ) ||
+    /(?:^|\s)(?:mat|मत) (?:kholo|khol|karo|kar|click|bhejo|खोलो|खोल|करो|कर|भेजो|क्लिक)(?:\s|[।.!?]|$)/iu.test(
+      words,
+    )
+  );
+}
+
 // Keep the original casing and wording of the work after a spoken launch.
 // Recognition alone does not run anything.
 function launchRequest(input, language, platform = process.platform) {
@@ -342,8 +370,25 @@ class LocalCommands {
     this.previous = null;
   }
   match(input, language = "auto") {
-    const previous = this.previous;
+    const step = this.peek(input, language);
     this.reset();
+    return step;
+  }
+  // Checking the length of a speech pause must not consume a follow-up or
+  // launch anything. Give dictation, clicks, destructive actions and unknown
+  // commands time for a target, a correction or the rest of the sentence.
+  complete(input, language) {
+    const step = this.peek(input, language);
+    return (
+      ["open", "scroll", "snap_left", "snap_right"].includes(step?.action) ||
+      (step?.action === "press" &&
+        /^(?:primary\+t|ctrl\+(?:shift\+)?tab|pageup|pagedown|left|right|up|down)$/.test(
+          step.text,
+        ))
+    );
+  }
+  peek(input, language = "auto") {
+    const previous = this.previous;
     if (
       previous &&
       this.now() - previous.at < 15000 &&
@@ -536,6 +581,8 @@ function validate(steps) {
   return steps;
 }
 module.exports = {
+  correctedLaunch,
+  declinedAction,
   launchRequest,
   chineseCommands,
   spoken,

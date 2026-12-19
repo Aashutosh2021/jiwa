@@ -562,6 +562,7 @@ function start(adapter) {
         "routine",
         "spaceShortcuts",
         "shareDesktop",
+        "chatAudio",
       ].includes(op)
     ) {
       if (!w.isFocused() || adapter.state().active || occupied())

@@ -319,3 +319,65 @@ test("a blocked workflow step cannot be reported as completed", async () => {
   );
   assert.deepEqual(desk.keys, []);
 });
+
+test("an empty accessibility read while Connect loads gets one fresh read and one click", async () => {
+  const desk = movingButton();
+  await desk.observe("1");
+  desk.position = 720;
+  desk.frame++;
+  const read = desk.access;
+  let empty = true;
+  desk.access = (method, data) => {
+    if (method === "snapshot" && empty) {
+      empty = false;
+      return null;
+    }
+    return read(method, data);
+  };
+  await desk.act([{ ...click, target: "Connect" }]);
+  assert.equal(empty, false);
+  assert.deepEqual(desk.clicks, [[720, "left"]]);
+});
+test("a visually identical foreground replacement cannot receive the old click or keys", async () => {
+  for (const step of [click, type]) {
+    const desk = movingButton();
+    await desk.observe("1");
+    desk.focus = "different";
+    await desk.act([step]);
+    assert.deepEqual(desk.clicks, []);
+    assert.deepEqual(desk.keys, []);
+  }
+});
+test("Windows checks the focused control inside the same window between characters", async () => {
+  const desk = desktop("win32", "never");
+  desk.driver.focusedControl = () => (desk.keys.length ? 9n : 7n);
+  const feedback = await desk.act([type, { action: "press", text: "enter" }]);
+  assert.match(feedback, /typing stopped/);
+  assert.deepEqual(desk.keys, [["editor", "h"]]);
+});
+test("a transient focus gap recovers only to the observed window", async () => {
+  for (const actual of ["editor", "other"]) {
+    const desk = desktop("win32", "never");
+    await desk.observe("1");
+    let reads = 0;
+    desk.driver.active = () => (++reads === 1 ? null : actual);
+    await desk.act([{ action: "press", text: "tab" }]);
+    assert.equal(desk.keys.length, actual === "editor" ? 1 : 0);
+  }
+});
+
+test("an uncertain native click cannot be resent after a failed acknowledgement", async () => {
+  const desk = movingButton();
+  await desk.observe("1");
+  let clicks = 0;
+  desk.driver.click = () => {
+    clicks++;
+    throw Error("No acknowledgement");
+  };
+  const result = await desk.act([click, type]);
+  assert.match(result, /could not be confirmed/);
+  await desk.observe("1");
+  assert.match(await desk.act([click]), /already tried/);
+  assert.equal(clicks, 1);
+  assert.deepEqual(desk.keys, []);
+});
