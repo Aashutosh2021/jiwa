@@ -228,6 +228,58 @@ section {
   overflow: auto;
   flex: 1;
 }
+#taskPlan {
+  --tone: var(--accent);
+  width: min(100%, 460px);
+  margin: 12px auto;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--rail);
+  font-size: 13px;
+}
+#taskPlan[data-phase="stopped"] {
+  --tone: #bb7710;
+}
+#taskPlan[data-phase="complete"] {
+  --tone: var(--good);
+}
+#taskPlan div {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+}
+#planIndex {
+  color: var(--tone);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+#planAction {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#planBar {
+  display: block;
+  width: 100%;
+  height: 5px;
+  margin-top: 9px;
+  appearance: none;
+}
+#planBar::-webkit-progress-bar {
+  background: var(--line);
+  border-radius: 4px;
+}
+#planBar::-webkit-progress-value {
+  border-radius: 4px;
+  background: var(--tone);
+  transition: width 0.18s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  #planBar::-webkit-progress-value {
+    transition: none;
+  }
+}
 #home {
   display: flex;
   flex-direction: column;

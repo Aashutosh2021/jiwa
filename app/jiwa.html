@@ -83,6 +83,17 @@
           <div id="wave"></div>
           <h1 id="state">What can I do for you?</h1>
           <p id="hint">Type a command or use the microphone.</p>
+          <div id="taskPlan" hidden role="status" aria-live="polite">
+            <div>
+              <strong id="planIndex"></strong><span id="planAction"></span>
+            </div>
+            <progress
+              id="planBar"
+              aria-label="Steps complete"
+              value="0"
+              max="1"
+            ></progress>
+          </div>
           <form>
             <input
               id="prompt"
@@ -148,11 +159,13 @@
           <label><input type="checkbox" id="smartMouse" /> Smart mouse</label>
           <p>
             Preview the click, then return the pointer to where you left it.
-            Move the mouse to take over.
+            Move the mouse to take over. When a named control is missing, Jiwa
+            can check its English label locally at 2× zoom. A match based only
+            on a screenshot requires confirmation.
           </p>
           <p>
-            Try “Click on Connect”, “Chrome and Slack side by side”, “Swap
-            sides” or “Undo last layout”.
+            Try “Click the second tab”, “Open YouTube, Gmail and Paint in a
+            grid”, “Swap sides” or “Undo last layout”.
           </p>
         </article>
         <article id="spaceCard">
@@ -227,18 +240,39 @@
           <p>
             Include open window titles and up to 30 minutes of Jiwa actions with
             supported AI requests. Titles can contain private information.
-            Switching this off clears the local history.
+            Switching this off clears recent desktop actions and stops sharing
+            conversation memory.
           </p>
+        </article>
+        <article id="memoryCard">
+          <h3>Conversation memory</h3>
+          <label
+            ><input type="checkbox" id="rememberChats" /> Remember after
+            restart</label
+          >
+          <p>
+            Jiwa keeps up to 16 recent requests, short replies and app names for
+            30 minutes in this session. Turn this on to start a new encrypted
+            history on this device for up to seven days. Switching it off clears
+            that history.
+          </p>
+          <p>
+            If desktop sharing and saved memory are both on, supported AI
+            requests can include up to three previous exchanges. Avoid sharing
+            sensitive information.
+          </p>
+          <p id="memoryInfo"></p>
+          <button id="forgetMemory">Clear memory</button>
         </article>
         <article id="taskControls">
           <h3>Desktop control</h3>
           <label
-            ><input type="checkbox" id="routine" /> Hands-free: never ask for
-            approval</label
+            ><input type="checkbox" id="routine" /> Hands-free for routine
+            actions</label
           >
           <p id="routineInfo">
-            Jiwa does everything you ask without approval popups and fixes its
-            own mistakes. Press Esc to stop.
+            Jiwa runs routine actions directly. A screenshot-only match still
+            asks for confirmation. Press Esc to stop.
           </p>
           <div class="fileRow">
             <button id="chooseFile">Choose file</button>

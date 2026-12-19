@@ -589,7 +589,15 @@ function planWindow(app, op, area, platform = process.platform) {
        set size of w to {${width},${height}}
        set position of w to {${x},${y}}`;
     await check();
-    await require("node:util")
+    const verify =
+      op === "close_window"
+        ? ""
+        : op === "minimize_window" || op === "restore_window"
+          ? 'delay 0.15\n if (value of attribute "AXMinimized" of w) is not ' +
+            (op === "minimize_window" ? "true" : "false") +
+            ' then error "Window state did not change"'
+          : "delay 0.15\n return (position of w) & (size of w)";
+    const { stdout } = await require("node:util")
       .promisify(require("node:child_process").execFile)(
         "/usr/bin/osascript",
         [
@@ -598,6 +606,7 @@ function planWindow(app, op, area, platform = process.platform) {
         if (count windows) is not 1 and not frontmost then error "Select one window"
         set w to window 1
         ${action}
+        ${verify}
       end tell`,
         ],
         { timeout: 4000 },
@@ -605,7 +614,19 @@ function planWindow(app, op, area, platform = process.platform) {
       .catch(() => {
         throw Error("Select the app window and check Accessibility access.");
       });
-    return "Window change requested";
+    if (["snap_left", "snap_right", "maximize_window"].includes(op)) {
+      const [left, top, w, h] = stdout.trim().split(",").map(Number);
+      if (
+        !atPlacement(
+          { x: left, y: top, width: w, height: h },
+          { x, y, width, height },
+        )
+      )
+        throw Error("The window did not fit the requested position.");
+    }
+    return op === "close_window"
+      ? "Window change requested"
+      : "Window position or state verified";
   };
 }
 module.exports = {

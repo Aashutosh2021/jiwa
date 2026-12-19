@@ -66,6 +66,7 @@ function decodeFrame(frame) {
 class LabelPool {
   constructor(options = {}) {
     this.timeout = options.timeout ?? READ_TIMEOUT;
+    this.raw = options.raw === true;
     this.idleMs = options.idleMs ?? IDLE_TIMEOUT;
     this.decode = options.decode ?? decodeFrame;
     this.createWorker =
@@ -160,6 +161,7 @@ class LabelPool {
       try {
         worker.postMessage({
           id: request.id,
+          ...(this.raw ? { raw: true } : {}),
           width: request.width,
           height: request.height,
           data: request.data,

@@ -290,4 +290,4 @@ function desktopRequest(input, platform = process.platform) {
         : "click",
   };
 }
-module.exports = { layoutRequest, desktopRequest };
+module.exports = { layoutRequest, desktopRequest, targetName, clean, join };

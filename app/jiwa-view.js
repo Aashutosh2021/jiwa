@@ -106,6 +106,23 @@ $("upgrade").onclick = () => {
 $("daily").onchange = () => action("daily", $("daily").checked);
 function paint(d) {
   paintUpdate(d);
+  const plan = d.planProgress;
+  $("taskPlan").hidden = !plan;
+  if (plan) {
+    $("planIndex").textContent =
+      (plan.stopped ? "Stopped · " : plan.running ? "Step " : "Done · ") +
+      plan.index +
+      " / " +
+      plan.total;
+    $("planAction").textContent = plan.title;
+    $("planBar").max = plan.total;
+    $("planBar").value = plan.completed ?? plan.index - 1;
+    $("taskPlan").dataset.phase = plan.stopped
+      ? "stopped"
+      : plan.running
+        ? "working"
+        : "complete";
+  }
   $("routine").checked = d.review === "never";
   $("routine").disabled = !!d.active;
   $("spaceCard").hidden = !d.spaceSupported;
@@ -119,10 +136,21 @@ function paint(d) {
           : "Use Floating bar in the sidebar.");
   $("desktopCard").hidden = d.provider === "minicpm";
   $("pointerCard").hidden = d.smartMouse === undefined;
-  for (const id of ["spaceShortcuts", "shareDesktop", "smartMouse"]) {
+  for (const id of [
+    "spaceShortcuts",
+    "shareDesktop",
+    "smartMouse",
+    "rememberChats",
+  ]) {
     $(id).disabled = !!d.active;
     $(id).checked = !!d[id];
   }
+  $("rememberChats").disabled = !!d.active || !d.canRemember;
+  $("forgetMemory").disabled = !!d.active;
+  $("memoryInfo").textContent =
+    (d.canRemember ? "" : "Device encryption unavailable. Session only. ") +
+    (d.memoryCount || 0) +
+    " / 16 entries · Try “What did I ask last?”";
   $("chooseFile").disabled = !!d.active;
   $("forgetFile").disabled = !!d.active;
   $("showFile").disabled = !!d.active;
@@ -132,8 +160,8 @@ function paint(d) {
     "Saved screenshots and chosen files appear here until you clear them or quit.";
   $("routineInfo").textContent =
     d.review === "never"
-      ? "Hands-free is on. Jiwa never asks for approval and fixes its own mistakes. Press Esc to stop."
-      : "Jiwa asks before some actions. Turn on hands-free to let it do everything you ask.";
+      ? "Hands-free is on. Screenshot-only matches still require confirmation. Press Esc to stop."
+      : "Jiwa asks before some actions. Press Esc to stop.";
   $("analyticsCard").hidden = !d.analyticsSupported;
   $("analytics").checked = !!d.analyticsEnabled;
   current = d;
@@ -382,7 +410,15 @@ $("mode").onchange = () => {
 $("sound").onchange = () => action("sound", $("sound").checked);
 mode();
 $("speak").onchange = () => action("speak", $("speak").checked);
-for (const id of ["spaceShortcuts", "shareDesktop", "smartMouse"])
+$("forgetMemory").onclick = async () => {
+  if (await action("forgetMemory")) toast("Local conversation memory cleared.");
+};
+for (const id of [
+  "spaceShortcuts",
+  "shareDesktop",
+  "smartMouse",
+  "rememberChats",
+])
   $(id).onchange = async () => {
     if (!(await action(id, $(id).checked))) $(id).checked = !!current[id];
   };

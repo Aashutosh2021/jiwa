@@ -27,9 +27,9 @@ Control your desktop in **Hindi, English or Hinglish**. Ask Jiwa to open an app,
 
 All versions are on the [Releases page](https://github.com/AryaBandhu/jiwa/releases).
 
-### Trying v0.7.0
+### Trying v0.8.0
 
-Use the [0.7.0 command guide](releases/v0.7.0.md) with a 0.7.0 build. The download links above follow the latest published release.
+Use the [0.8.0 command guide](releases/v0.8.0.md) with a preview build. The download links above follow the latest published release.
 
 - **Smart mouse** previews a click and returns the pointer to its starting position when you leave the mouse alone. Turn it off under **Voice** to keep the pointer at the target.
 - **Voice follow-ups** understand “thoda aur” after scrolling and “dono ko side by side laga do” after opening two apps.
@@ -59,7 +59,8 @@ The Windows build is unsigned and the Mac build is not notarized. Check the sour
 - 🇮🇳 **Hindi, English, Hinglish.** *"YouTube kholo aur lofi music search karo"* works as well as *"Open YouTube and search lofi music"*. Pick **Hinglish** under Settings → Language and replies come back in Hinglish.
 - 👀 **Sees your screen.** Jiwa looks at what's on screen and finds the right button, link or search box by name.
 - 🖱️ **Named clicks.** Ask for a visible control by name. Jiwa checks the target before clicking and can look again if it moves.
-- 🙌 **Hands-free by default.** Jiwa never stops to ask for approval: it opens, clicks, types, closes windows and presses shortcuts like Win + D as soon as you ask. If a click misses or something goes wrong, it looks at the screen again and fixes it itself. Press **Esc** or **Stop** to interrupt Jiwa. To review actions instead, use **Connections → Approvals**.
+- 🙌 **Hands-free by default.** Jiwa runs routine actions directly. A label found only in a screenshot needs confirmation. Press **Esc** or **Stop** to interrupt. You can change approval settings in **Connections**.
+- **Workspaces and plans.** Arrange up to four apps and Chrome sites or follow up to eight supported steps in order. See [examples and recovery options](releases/v0.8.0.md).
 - 🧩 **Floating bar.** **Ctrl + Space** is the default shortcut on Windows and Mac. Home shows your active shortcut. Hover over the bar and click **×** to hide it.
 
 ## Getting started
@@ -80,6 +81,8 @@ On Windows, try *“Notepad kholo aur Chrome kholo”*. Jiwa can restore an open
 On Windows and Mac, **Voice → Use Space shortcuts** is optional. Two quick taps can start or stop a live session. One tap mutes or unmutes the microphone while listening. The active app can still receive those spaces. Screen sharing continues while the mic is muted. A Mac with a supported notch can show voice status at the top of the display.
 
 **Connections → Share desktop context with AI** is off by default. When enabled, supported AI requests can include open window titles and up to 12 recent Jiwa actions from the last 30 minutes. This history stays in memory until it expires, you turn the option off or you quit. Window titles may contain sensitive text. This setting is separate from sharing button names.
+
+**Connections → Conversation memory** keeps up to 16 recent requests, short answers and app names locally for 30 minutes in the current session. **Remember after restart** starts an encrypted history for up to seven days. When both this option and desktop sharing are enabled, supported AI requests can include the last three saved exchanges. **Clear memory** removes the local conversation history. Filters skip common sensitive text but can miss private information.
 
 With Gemini Live, try *"Chrome kholo, Connect pe click karo, phir neeche scroll karo."* Name a window for follow-up commands such as *"Chrome ko left side mein laga do"*, *"Chrome minimize karo"* or *"Chrome band kar de"*. If several Chrome windows are open, Jiwa uses the active one, otherwise the one you used last. Closing a window respects its save prompts.
 

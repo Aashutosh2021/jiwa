@@ -107,7 +107,7 @@ async function run(job, get = getEngine) {
   }
   let words = [];
   try {
-    mask(job);
+    if (!job.raw) mask(job);
     instance.loadImage({
       data: job.data,
       width: job.width,

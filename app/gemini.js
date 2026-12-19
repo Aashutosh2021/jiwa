@@ -344,7 +344,15 @@ class Gemini {
       }
       this.fail("Gemini Live timed out. Start again to retry.");
     };
-    this.timer = setTimeout(expire, 30000);
+    const local = turn.pending && turn.desktop;
+    this.timer = setTimeout(
+      expire,
+      local?.kind === "plan" ||
+        local?.kind === "workspace" ||
+        local?.kind === "resume"
+        ? 120000
+        : 30000,
+    );
   }
   async ask(text) {
     if (this.closed) return;
@@ -644,7 +652,8 @@ class Gemini {
     let failed = false;
     try {
       if (
-        turn.desktop.kind === "target" &&
+        (turn.desktop.kind === "target" ||
+          turn.desktop.steps?.[0]?.kind === "target") &&
         turn.foreground &&
         this.activeTarget?.("active") !== turn.foreground
       )
@@ -656,9 +665,10 @@ class Gemini {
       output = error.message || "Could not complete that request.";
     }
     if (this.turn !== turn) return;
+    const recall = ["recall", "answer"].includes(turn.desktop.kind);
     const verified =
       !failed &&
-      !/[?]|couldn't|could not|no visible|^paused|^cancelled|^name a different/i.test(
+      !/[?]|couldn't|could not|no visible|^paused|^cancelled|^name a different|^stopped at|^incomplete|^the target moved|instead of/i.test(
         output,
       );
     if (calls.length)
@@ -666,15 +676,32 @@ class Gemini {
         calls.map((c, i) => ({
           id: c.id,
           name: c.name,
-          response: { output: i ? "Handled by the first action." : output },
+          response: {
+            output: i
+              ? "Handled by the first action."
+              : recall
+                ? "Local memory lookup handled on the device."
+                : output,
+          },
         })),
-        verified && this.streaming && !turn.audible && this.liveFeedback?.(),
+        !recall &&
+          verified &&
+          this.streaming &&
+          !turn.audible &&
+          this.liveFeedback?.(),
       );
     else if (verified && this.streaming) this.acknowledge?.();
     this.turn = null;
     turn.controller.abort();
     clearTimeout(this.timer);
-    this.done(output, verified ? "done" : "note");
+    this.done(
+      output,
+      recall && !failed && !output.startsWith("I don't have")
+        ? "reply"
+        : verified
+          ? "done"
+          : "note",
+    );
     this.renewIfIdle();
   }
   async execute(turn, calls) {

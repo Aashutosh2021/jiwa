@@ -343,7 +343,8 @@ class Guard {
       !item ||
       item.target.window !== window ||
       (sameName && item.role !== old.role) ||
-      (!step.target && item.target.control.id !== old.target.control.id) ||
+      ((!step.target || step.ordinalOnly) &&
+        item.target.control.id !== old.target.control.id) ||
       hit(items, item.x, item.y) !== item ||
       observation !== this.observation ||
       (observation.window && this.activeWindow() !== observation.window)

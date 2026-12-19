@@ -1,4 +1,5 @@
 const { setTimeout: sleep } = require("node:timers/promises");
+const { siteWindow, reposition } = require("./workspace");
 
 function layoutArea(screen, number = 1, platform = process.platform) {
   const primary = screen.getPrimaryDisplay();
@@ -119,12 +120,35 @@ class Layouts {
     const { kind } = request;
     const { check } = ctx;
     const previous = this.last;
-    const fresh = kind === "layout" || kind === "group";
+    const fresh = ["layout", "group", "workspace"].includes(kind);
     if (!fresh && !previous) throw Error("Arrange two or more windows first.");
     const monitor = fresh ? request.monitor : previous.monitor;
     const area = kind !== "undo" && ctx.area(monitor);
     const entries = [];
-    if (kind === "group") {
+    let names = fresh ? request.apps : previous.names;
+    if (kind === "workspace") {
+      cells(area, request.slots.length);
+      names = request.slots.map((s) => s.site || s.app);
+      // Bind existing apps before launching sites so a new Chrome window
+      // cannot be mistaken for the original Chrome app slot.
+      const bound = await Promise.all(
+        request.slots.map(async (s) => (s.app ? ctx.find(s.app) : null)),
+      );
+      for (const [i, s] of request.slots.entries()) {
+        await check();
+        ctx.progress?.(i + 1, request.slots.length, names[i]);
+        entries.push(
+          bound[i] ||
+            (s.site
+              ? await siteWindow(s.site, ctx)
+              : await resolveWindow(s.app, ctx)),
+        );
+      }
+    } else if (kind === "reposition") {
+      const ordered = reposition(previous, request);
+      names = ordered.names;
+      entries.push(...ordered.entries);
+    } else if (kind === "group") {
       await check();
       entries.push(...(await ctx.group(request.app)));
       if (request.both && entries.length !== 2)
@@ -143,7 +167,8 @@ class Layouts {
       await check();
       saved.push(await entry.save());
     }
-    const flip = kind === "swap" && !previous.flip;
+    const flip =
+      kind === "swap" ? !previous.flip : kind === "reposition" && previous.flip;
     const touched = new Set();
     try {
       if (kind === "undo") {
@@ -166,7 +191,7 @@ class Layouts {
         flip,
         check,
       );
-      this.last = { entries, saved, flip, monitor };
+      this.last = { entries, saved, flip, monitor, names };
       return kind === "swap"
         ? "Window sides swapped"
         : entries.length + " windows arranged";

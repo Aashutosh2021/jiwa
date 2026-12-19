@@ -146,7 +146,19 @@ const {
   apps: windowApps,
 } = require("./window-control");
 const { Layouts, layoutArea } = require("./layout");
-const { desktopRequest } = require("./desktop-voice");
+const { desktopRequest: basicDesktop } = require("./desktop-voice");
+const { planRequest, heading, uncertain, resumable } = require("./task-plan");
+const { identify, closeVision } = require("./visual-target");
+const { ContextMemory } = require("./context-memory");
+const memory = new ContextMemory();
+const desktopRequest = (text) => planRequest(text) || basicDesktop(text);
+let planProgress,
+  pendingPlan,
+  memoryInput = "";
+function showPlan(value) {
+  planProgress = value;
+  hub?.notify("sync");
+}
 const layouts = new Layouts();
 const { TaskFiles, windowsChooser, gmailURL } = require("./task-files");
 const taskFiles = new TaskFiles((name) => app.getPath(name));
@@ -343,6 +355,8 @@ let chain = [],
   chainId = 0,
   lastPart = "";
 const status = (text) => {
+  if (planProgress?.running)
+    text = planProgress.index + "/" + planProgress.total + " · " + text;
   doingNow = text;
   ui("status", text);
 };
@@ -1212,6 +1226,8 @@ function clearOverlay() {
   }
 }
 function cancel() {
+  if (planProgress) showPlan(null);
+  memoryInput = "";
   // Whisper interrupts at speech onset, before we know the next command.
   guard.reset(numbers.active);
   disarm();
@@ -1220,6 +1236,7 @@ function cancel() {
   if (!numbers.active) clearOverlay();
 }
 function stop(message = "") {
+  pendingPlan = null;
   tabReader?.stop();
   dropChain();
   numbers.clear();
@@ -1233,6 +1250,7 @@ function stop(message = "") {
   driver.close?.();
   // Release the OCR pool with the session; a new one is built on demand.
   closeLabelWorker();
+  closeVision();
   const listened = voice;
   voice = busy = false;
   awaitingMic = false;
@@ -1259,6 +1277,8 @@ function finish(message, kind = "done") {
     kind = "notice";
     message = unsure(tr);
   }
+  if (memoryInput) memory.record(memoryInput, message, kind);
+  memoryInput = "";
   guard.reset(numbers.active);
   visibility?.restore();
   presence?.setToolTip(voice ? listeningTip() : "Jiwa");
@@ -1521,15 +1541,147 @@ function spokenDesktop(text) {
 }
 async function performDesktop(task) {
   const token = epoch;
+  if (task.kind === "resume") {
+    const saved = pendingPlan;
+    pendingPlan = null;
+    if (!saved || saved.until < performance.now())
+      return "There is no safe step to resume. What should I do next?";
+    task = saved.task;
+  } else pendingPlan = null;
+  if (
+    ["recall", "answer", "previous_app", "repeat_layout"].includes(task.kind)
+  ) {
+    const value = memory.previous(task.kind);
+    memoryInput = "";
+    if (!value) return "I don't have that in recent memory. What should I use?";
+    if (task.kind === "recall" || task.kind === "answer") return value;
+    task =
+      task.kind === "previous_app"
+        ? { kind: "local", step: { action: "open", text: value } }
+        : value;
+  }
+  if (task.kind !== "plan") return performSingle(task);
+  const { signal } = guard;
+  const { steps } = task;
+  const total = steps.length;
+  let index = task.start || 0;
+  const current = () => {
+    signal.throwIfAborted();
+    if (token !== epoch) throw Error("Cancelled");
+  };
+  try {
+    for (; index < total; index++) {
+      current();
+      const step = steps[index];
+      const title = heading(step);
+      showPlan({ index: index + 1, total, title, running: true });
+      status(title);
+      let result;
+      try {
+        result = await performSingle(step);
+      } catch (error) {
+        current();
+        // Only retry a lookup known to have failed before input. Never
+        // replay a click, new window, launch, file action or scroll.
+        if (
+          step.kind !== "local" ||
+          !resumable(step) ||
+          !/^No matching window is open\./.test(error.message)
+        )
+          throw error;
+        const origin = await cursor();
+        stepNote("Waiting for the requested window");
+        await delay(360);
+        current();
+        if (
+          driver.pressing?.() ||
+          driver.typing() ||
+          movedDuringAction(
+            pointerMode(config.pointerMode),
+            origin,
+            await cursor(),
+          )
+        )
+          throw Error("Paused · You took control");
+        current();
+        result = await performSingle(step);
+      }
+      current();
+      if (guard.unverified || guard.unverifiedClick || uncertain(result))
+        throw Error(result || "Could not confirm this step.");
+    }
+    showPlan({
+      index: total,
+      total,
+      title: "All steps complete",
+      completed: total,
+    });
+    return "Completed " + total + " steps.";
+  } catch (error) {
+    if (token !== epoch || signal.aborted) throw error;
+    showPlan({
+      index: index + 1,
+      total,
+      title: heading(steps[index]),
+      completed: index,
+      stopped: true,
+    });
+    if (stoppedByPerson(error)) throw error;
+    const safe =
+      resumable(steps[index]) && !guard.unverified && !guard.unverifiedClick;
+    if (safe)
+      pendingPlan = {
+        task: { ...task, start: index },
+        until: performance.now() + 120000,
+      };
+    return (
+      "Stopped at " +
+      (index + 1) +
+      "/" +
+      total +
+      " · " +
+      heading(steps[index]) +
+      ". " +
+      (error.message || "Check the screen.") +
+      (safe ? " Say “resume plan” within two minutes." : "")
+    );
+  }
+}
+async function performSingle(task) {
+  const token = epoch;
   shortcuts.reset();
   numbers.clear();
   if (task.kind === "clarify") return task.message;
+  if (task.kind === "local") {
+    const step = { ...task.step };
+    if (step.action === "scroll")
+      return performSingle({ kind: "scroll", dy: step.dy });
+    const result = await act([step], true);
+    if (step.action === "open" && result) throw Error(result);
+    if (token === epoch) shortcuts.completed(step);
+    return result || tr("Done");
+  }
   if (task.kind === "new_tab" || task.kind === "minimize_all") {
     acted = true;
     return runBatch([{ action: task.kind, browser: task.browser }], true);
   }
   if (task.kind === "scroll") {
     const step = { action: "scroll", dy: task.dy };
+    if (planProgress?.running) {
+      const expected = guard.activeWindow();
+      acted = true;
+      const feedback = await runBatch([step], false, async (item, check) => {
+        const frame = await guard.read();
+        await check();
+        if (!frame || (expected && expected !== guard.activeWindow()))
+          throw Error("Could not confirm the scroll window.");
+        await guard.observe(frame);
+        return item;
+      });
+      return guard.unverified || !feedback?.startsWith("The screen changed.")
+        ? "No visible scroll."
+        : tr("Done");
+    }
     const result = await act([step], true);
     if (token === epoch) shortcuts.completed(step);
     return result || tr("Done");
@@ -1542,15 +1694,23 @@ async function performDesktop(task) {
     if (!step.target) throw Error("Name the control to click.");
     acted = true;
     try {
-      await runBatch([step], false, async (item, check) => {
-        const frame = await guard.read();
-        await check();
-        await guard.observe(frame);
-        return item;
-      });
-      return guard.unverified
-        ? "Click sent. I couldn't confirm a visible change."
-        : tr("Done");
+      const expected = guard.activeWindow();
+      const result = await runBatch([step], false, (item, check) =>
+        identify(
+          guard,
+          task,
+          item,
+          check,
+          config.smartMouse !== false,
+          stepNote,
+          expected,
+        ),
+      );
+      if (guard.unverified || guard.unverifiedClick)
+        return "I couldn't confirm a visible change after the click.";
+      if (result && !result.startsWith("The screen changed."))
+        return "I couldn't verify that control. Which button should I use?";
+      return tr("Done");
     } catch (error) {
       if (stoppedByPerson(error)) throw error;
       return "I couldn't verify that control. Which button should I use?";
@@ -1677,6 +1837,11 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
             if (driver.pressing?.()) throw Error("Paused · You took control");
           },
           find: layoutWindow,
+          progress: (i, n, name) => {
+            const label = "Window " + i + "/" + n + " · " + name;
+            stepNote(label);
+            status(label);
+          },
           group: (name) => layoutWindow(name, process.platform, true),
           open: openProgram,
           area: (n) => layoutArea(screen, n),
@@ -1759,7 +1924,9 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
         a.includes("click") &&
         (s.x != null || s.target)
       ) {
-        s = await guard.aim(s);
+        // A zoom-confirmed label has no native control to snap to. Do not
+        // shift it to a neighbouring control with a similar name.
+        if (!(resolveStep && s.visualOnly)) s = await guard.aim(s);
         if (token !== epoch) throw Error("Cancelled");
       }
       const pointerInput = a.includes("click") || a === "scroll";
@@ -1844,7 +2011,9 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
           : await guard.before(s, check, {
               retargeted,
               requireReview:
-                (!!resolveStep && reviewMode() !== "never") || askNext,
+                s.visualOnly === true ||
+                (!!resolveStep && reviewMode() !== "never") ||
+                askNext,
               usePointer: process.platform === "win32",
             });
       if (token !== epoch) throw Error("Cancelled");
@@ -1854,7 +2023,10 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
       const verify = async () => {
         if (localOnly) return;
         if (token !== epoch) throw Error("Cancelled");
-        const feedback = await guard.after(s, index < steps.length - 1);
+        const feedback = await guard.after(
+          s,
+          index < steps.length - 1 || !!planProgress?.running,
+        );
         if (feedback) result = [result, feedback].filter(Boolean).join(" ");
       };
       if (tabAction) {
@@ -2089,6 +2261,7 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
           );
         if (switched) {
           layouts.opened(s.text);
+          memory.opened(s.text);
           rememberAction(`Switched to ${s.text}, which was already open`);
           if (!localOnly)
             result = [
@@ -2145,7 +2318,12 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
             : "Another application is in front. Inspect the new screen before continuing. Leave unrelated windows alone.";
           result = [result, note].filter(Boolean).join(" ");
         }
-        if (opened?.ok) layouts.opened(s.text);
+        if (opened?.ok) {
+          layouts.opened(s.text);
+          memory.opened(s.text);
+        } else if (!opened && planProgress?.running) {
+          throw Error("Could not verify the foreground app.");
+        }
         rememberAction(
           opened?.ok === false
             ? `Tried to open ${s.text}, but ${opened.found} came to the front`
@@ -2415,7 +2593,7 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
         inputSent &&
         s.action.includes("click") &&
         !localOnly &&
-        !resolveStep &&
+        (!resolveStep || planProgress?.running) &&
         !stoppedByPerson(error) &&
         token === epoch &&
         !signal.aborted
@@ -2641,7 +2819,7 @@ function connect(voiceSession = false) {
       languageInstructions(config.language),
       !linux &&
         Client === Gemini &&
-        "For a new browser tab, minimizing all windows, arranging apps, swapping sides or undoing a layout, call desktop once with a wait step. Jiwa handles these requests from the user's transcript. Do not announce success before the desktop result. If the result is uncertain, say so and never repeat an uncertain click.",
+        "For a new browser tab, minimizing all windows, arranging apps or websites, swapping sides or undoing a layout, call desktop once with a wait step. Jiwa handles these requests from the user's transcript. For multi-step work check one result before acting on the next. Do not announce success before the desktop result. If the result is uncertain, say so and never repeat an uncertain click.",
       reviewMode() === "never" && handsFree,
       config.preferences,
     ]
@@ -2664,6 +2842,7 @@ function connect(voiceSession = false) {
         : undefined,
     workflow: (text) => {
       request = text;
+      memoryInput = text;
       acted = false;
       if (isWorkflow(text)) return runWorkflow(text, true);
       const task = desktopRequest(text);
@@ -2682,12 +2861,15 @@ function connect(voiceSession = false) {
         guard.observe(frame, names),
       ]);
       if (!includeDesktop || !config.shareDesktop) return controls;
-      return [journal.describe(), windows, controls].filter(Boolean).join("\n");
+      return [journal.describe(), windows, controls, memory.describe()]
+        .filter(Boolean)
+        .join("\n");
     },
     point: (text) => guard.point(text, config.language),
     partial: (text) => ui("partial", latin(text)),
     heard: (text) => {
       if (!voice || reviewing()) return;
+      memoryInput = text;
       const words = latin(text).slice(-160);
       ui("heard", words);
       hub?.notify("heard", words);
@@ -2741,10 +2923,14 @@ function connect(voiceSession = false) {
         ? stop(message)
         : finish(
             latin(tr(message)),
-            outcome ||
-              (acted && message.length <= 48 && !/[\n?]/.test(message)
-                ? "done"
-                : "reply"),
+            /^Stopped at |^Incomplete|^No visible|couldn't confirm/i.test(
+              message,
+            )
+              ? "note"
+              : outcome ||
+                  (acted && message.length <= 48 && !/[\n?]/.test(message)
+                    ? "done"
+                    : "reply"),
           ),
     missed: () => finish(tr("Didn’t catch that. Try again?"), "missed"),
     preview: () => visibility?.restore(),
@@ -3262,6 +3448,8 @@ async function run(input, after) {
   }
   if (live) live.interrupt();
   else cancel();
+  memoryInput = request = input;
+  if (desktopIntent?.kind !== "resume") pendingPlan = null;
   metrics.send(
     "command_started",
     desktopIntent || saved || step || !configured() ? "local" : provider(),
@@ -3292,10 +3480,12 @@ async function run(input, after) {
       if (token === epoch)
         finish(
           message,
-          /[?]|^No visible|couldn't confirm/i.test(message) ||
-            desktopIntent.kind === "clarify"
-            ? "note"
-            : "done",
+          ["recall", "answer"].includes(desktopIntent.kind) &&
+            !message.startsWith("I don't have")
+            ? "reply"
+            : uncertain(message) || desktopIntent.kind === "clarify"
+              ? "note"
+              : "done",
         );
     } else if (saved) {
       await delay(35);
@@ -3432,6 +3622,7 @@ function cleanup() {
   updates.schedule(false);
   driver.close?.();
   closeLabelWorker();
+  closeVision();
   live?.close();
   live = null;
   auth?.close();
@@ -3484,6 +3675,11 @@ else
         console.warn("Could not read preferences. Using defaults.");
       }
     }
+    memory.init(
+      path.join(app.getPath("userData"), "jiwa-history.enc"),
+      safeStorage,
+      config.rememberChats === true,
+    );
     try {
       if (!waylandOnly) metrics.start(config.analytics);
     } catch {
@@ -3735,6 +3931,16 @@ else
             }
             if (op === "smartMouse" && typeof value === "boolean")
               write({ ...config, smartMouse: value });
+            if (op === "rememberChats" && typeof value === "boolean") {
+              memory.set(value);
+              write({ ...config, rememberChats: value });
+            }
+            if (op === "forgetMemory") {
+              memory.set(memory.persist);
+              pendingPlan = null;
+              journal.clear();
+              layouts.recent = [];
+            }
             if (op === "shareDesktop" && typeof value === "boolean") {
               journal.clear();
               write({ ...config, shareDesktop: value });
@@ -3798,6 +4004,10 @@ else
             spaceShortcuts: !!config.spaceShortcuts,
             spaceSupported: !!driver.spaceKey,
             smartMouse: linux ? undefined : config.smartMouse !== false,
+            planProgress,
+            rememberChats: memory.persist,
+            canRemember: memory.available(),
+            memoryCount: memory.recent().length,
             shareDesktop: !!config.shareDesktop,
             startingMic: awaitingMic,
             liveReplies: config.liveReplies !== false,
