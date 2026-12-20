@@ -57,10 +57,29 @@ function watchSettling(mode, settleUntil, now = () => performance.now()) {
   };
 }
 
+// On mixed-DPI Windows displays (e.g. 125%), Electron's screenToDipPoint of
+// a physical pixel can return a fractional DIP such as 3372.8 while cursor
+// queries report the floored or rounded integer (3372 or 3373).
+function windowsPointerAtTarget(target, observed, screen) {
+  if (observed.x === target.x && observed.y === target.y) return true;
+  if (
+    !screen ||
+    typeof screen.dipToScreenPoint !== "function" ||
+    typeof screen.screenToDipPoint !== "function"
+  )
+    return false;
+  const physical = screen.dipToScreenPoint(target);
+  const expected = screen.screenToDipPoint(physical);
+  const sameAxis = (a, b) =>
+    a === b ||
+    (!Number.isInteger(b) && (a === Math.floor(b) || a === Math.round(b)));
+  return sameAxis(observed.x, expected.x) && sameAxis(observed.y, expected.y);
+}
+
 // Windows sends a click wherever the cursor is. Use the user's tolerance to
 // decide whether to retry a drifting pointer, never to accept a nearby click.
 function alignWindowsPointer(target, current, screen, move, mode) {
-  const atTarget = (p) => p.x === target.x && p.y === target.y;
+  const atTarget = (p) => windowsPointerAtTarget(target, p, screen);
   if (atTarget(current)) return;
   const physical = screen.dipToScreenPoint(target);
   move(physical);
@@ -214,6 +233,7 @@ module.exports = {
   watchMovement,
   watchSettling,
   alignWindowsPointer,
+  windowsPointerAtTarget,
   windowsTyping,
   waitForWindow,
   typeWindowsText,

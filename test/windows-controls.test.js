@@ -305,3 +305,24 @@ test("Windows cannot proceed after cancellation during an async check", async ()
   assert.equal(await result, false);
   assert.equal(child.lines.length, 1);
 });
+
+test("Windows nearby lookup sends validated physical coordinates and returns snapshot data", async () => {
+  const invalid = bridge();
+  assert.equal(
+    await invalid.adapter.nearby({ point: { x: NaN, y: 10 } }),
+    null,
+  );
+  assert.equal(invalid.command, undefined);
+
+  const child = bridge();
+  const pending = child.adapter.nearby({
+    point: { x: 2450.4, y: 300.6 },
+    radius: 260,
+  });
+  assert.deepEqual(child.lines.map(JSON.parse), [
+    { self: process.pid, nearby: true, x: 2450, y: 301, radius: 260 },
+  ]);
+  child.send(snapshot);
+  child.close();
+  assert.deepEqual(await pending, snapshot);
+});

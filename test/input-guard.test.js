@@ -7,6 +7,7 @@ const {
   watchMovement,
   watchSettling,
   alignWindowsPointer,
+  windowsPointerAtTarget,
   windowsTyping,
   filterIdleKeyState,
   typeWindowsText,
@@ -369,4 +370,32 @@ test("a work-area-only display change does not stop a request", () => {
   // display-removed and display-added report no metrics.
   assert.equal(displayMoved(undefined), true);
   assert.equal(displayMoved([]), true);
+});
+
+test("Windows accepts fractional 125% DPI round-trip points and rejects real drift", () => {
+  const target = point(3373, 100);
+  const screen = {
+    dipToScreenPoint: () => point(3736, 125),
+    screenToDipPoint: () => point(3372.800048828125, 100),
+    getCursorScreenPoint: () => point(3372, 100),
+  };
+  assert.equal(windowsPointerAtTarget(target, point(3372, 100), screen), true);
+  assert.equal(windowsPointerAtTarget(target, point(3373, 100), screen), true);
+  assert.equal(windowsPointerAtTarget(target, point(3371, 100), screen), false);
+  assert.equal(windowsPointerAtTarget(target, point(3372, 101), screen), false);
+  assert.doesNotThrow(() =>
+    alignWindowsPointer(target, point(3372, 100), screen, () => {}, "standard"),
+  );
+  screen.getCursorScreenPoint = () => point(3370, 100);
+  assert.throws(
+    () =>
+      alignWindowsPointer(
+        target,
+        point(3370, 100),
+        screen,
+        () => {},
+        "standard",
+      ),
+    /off target/,
+  );
 });

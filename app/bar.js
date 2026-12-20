@@ -28,12 +28,22 @@ let prefs,
   doneTimer,
   recordTimer,
   recorder,
-  display,
+  displayStreams = [],
+  desktopRect = null,
   opening,
+  openingScreens = null,
   displayVersion = 0,
   version = 0;
-const video = document.createElement("video");
-video.muted = true;
+function screenKey(screens) {
+  if (!screens) return "";
+  return JSON.stringify({
+    bounds: screens.bounds || null,
+    displays: (screens.displays || []).map((d) => ({
+      id: d.id,
+      bounds: d.bounds,
+    })),
+  });
+}
 
 // The window is transparent, so it must never be larger than what is drawn.
 // Grow it before the bar grows and shrink it after, or the edges are cut off.
@@ -322,11 +332,15 @@ function release() {
 function releaseDisplay() {
   displayVersion++;
   if (recorder?.state === "recording") recorder.stop();
-  display?.getTracks().forEach((t) => t.stop());
-  display = null;
-  video.srcObject = null;
+  for (const item of displayStreams) {
+    item.stream?.getTracks().forEach((t) => t.stop());
+    if (item.video) item.video.srcObject = null;
+  }
+  displayStreams = [];
+  desktopRect = null;
   frameCanvas.width = 0;
   opening = null;
+  openingScreens = null;
 }
 // Play adjacent PCM chunks on one clock. The browser resamples output to
 // the context rate. Only the microphone source is wired into the worklet.
@@ -450,7 +464,7 @@ async function startVoice(automatic) {
     .connect(processor)
     .connect(context.destination);
   await context.resume();
-  if (v === version && session.capture) await capture();
+  if (v === version && session.capture) await capture(session.screens);
 }
 $("command").onsubmit = async (e) => {
   e.preventDefault();
@@ -500,45 +514,92 @@ document.onkeydown = (e) => {
     refresh();
   } else sky.send("hide");
 };
-function capture() {
-  if (opening) return opening;
+function capture(screens) {
+  const key = screenKey(screens);
+  if (opening && openingScreens === key) return opening;
+  if (opening) releaseDisplay();
   const v = displayVersion;
+  openingScreens = key;
+  const targets =
+    screens?.displays?.length > 1
+      ? screens.displays
+      : [screens?.displays?.[0] || null];
   opening = (async () => {
-    const s = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: 24 },
-      audio: false,
-    });
-    if (v !== displayVersion) {
-      s.getTracks().forEach((t) => t.stop());
-      throw Error("Cancelled");
+    const opened = [];
+    try {
+      for (const target of targets) {
+        const s = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: 24 },
+          audio: false,
+        });
+        if (v !== displayVersion) {
+          s.getTracks().forEach((t) => t.stop());
+          throw Error("Cancelled");
+        }
+        const vid = document.createElement("video");
+        vid.muted = true;
+        s.getVideoTracks()[0].onended = () => {
+          if (displayStreams.some((item) => item.stream === s))
+            sky.send("stop");
+        };
+        vid.srcObject = s;
+        await vid.play();
+        if (
+          typeof vid.addEventListener === "function" &&
+          (!vid.videoWidth || vid.readyState < 2)
+        ) {
+          await new Promise((resolve) => {
+            const done = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            const timer = setTimeout(done, 500);
+            vid.addEventListener("loadeddata", done, { once: true });
+          });
+        }
+        opened.push({ stream: s, video: vid, bounds: target?.bounds || null });
+      }
+      if (v !== displayVersion) {
+        for (const item of opened)
+          item.stream.getTracks().forEach((t) => t.stop());
+        throw Error("Cancelled");
+      }
+      displayStreams = opened;
+      desktopRect = screens?.bounds || null;
+    } catch (e) {
+      for (const item of opened) {
+        item.stream?.getTracks().forEach((t) => t.stop());
+        if (item.video) item.video.srcObject = null;
+      }
+      if (v === displayVersion) {
+        opening = null;
+        openingScreens = null;
+      }
+      throw e;
     }
-    display = s;
-    s.getVideoTracks()[0].onended = () => {
-      if (s === display) sky.send("stop");
-    };
-    video.srcObject = s;
-    await video.play();
   })();
   return opening;
 }
 const frameCanvas = document.createElement("canvas");
-async function media(kind, arg, fresh = false) {
+async function media(kind, arg, fresh = false, screens) {
   if (fresh) {
     // Bind every GNOME recording to a new verified source. Leave the voice
     // session and any newer recording alone on failure or cancellation.
     releaseDisplay();
     const current = displayVersion;
     try {
-      return await media(kind, arg);
+      return await media(kind, arg, false, screens);
     } finally {
       if (current === displayVersion) releaseDisplay();
     }
   }
-  await capture();
+  await capture(screens);
   if (kind === "record") {
     const parts = [];
     const blob = await new Promise((resolve, reject) => {
-      recorder = new MediaRecorder(display, { mimeType: "video/webm" });
+      recorder = new MediaRecorder(displayStreams[0].stream, {
+        mimeType: "video/webm",
+      });
       const current = recorder;
       current.ondataavailable = (e) => parts.push(e.data);
       current.onerror = () => reject(Error("Recording failed"));
@@ -550,7 +611,50 @@ async function media(kind, arg, fresh = false) {
     });
     return blob.arrayBuffer();
   }
-  const { videoWidth: w, videoHeight: h } = video;
+  if (displayStreams.length > 1 && desktopRect) {
+    const scale = Math.min(
+      1,
+      2880 / Math.max(desktopRect.width, desktopRect.height),
+    );
+    const fw = Math.max(1, Math.round(desktopRect.width * scale));
+    const fh = Math.max(1, Math.round(desktopRect.height * scale));
+    if (frameCanvas.width !== fw) frameCanvas.width = fw;
+    if (frameCanvas.height !== fh) frameCanvas.height = fh;
+    const ctx = frameCanvas.getContext("2d");
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, fw, fh);
+    for (const item of displayStreams) {
+      const b = item.bounds;
+      if (!b) continue;
+      ctx.drawImage(
+        item.video,
+        (b.x - desktopRect.x) * scale,
+        (b.y - desktopRect.y) * scale,
+        b.width * scale,
+        b.height * scale,
+      );
+    }
+    if (kind !== "crop") return frameCanvas.toDataURL("image/jpeg", 0.84);
+    const c = document.createElement("canvas");
+    const width = Math.max(1, Math.round((fw * arg.w) / 1000));
+    const height = Math.max(1, Math.round((fh * arg.h) / 1000));
+    c.width = width;
+    c.height = height;
+    c.getContext("2d").drawImage(
+      frameCanvas,
+      (fw * arg.x) / 1000,
+      (fh * arg.y) / 1000,
+      (fw * arg.w) / 1000,
+      (fh * arg.h) / 1000,
+      0,
+      0,
+      width,
+      height,
+    );
+    return c.toDataURL();
+  }
+  const vid = displayStreams[0].video;
+  const { videoWidth: w, videoHeight: h } = vid;
   const c = kind === "crop" ? document.createElement("canvas") : frameCanvas;
   const r = kind === "crop" ? arg : { x: 0, y: 0, w: 1000, h: 1000 };
   const scale = kind === "crop" ? 1 : Math.min(1, 1440 / Math.max(w, h));
@@ -559,7 +663,7 @@ async function media(kind, arg, fresh = false) {
   if (c.width !== width) c.width = width;
   if (c.height !== height) c.height = height;
   c.getContext("2d").drawImage(
-    video,
+    vid,
     (w * r.x) / 1000,
     (h * r.y) / 1000,
     (w * r.w) / 1000,
@@ -699,7 +803,7 @@ sky.on("ui", async (name, data) => {
         sky.send(
           "result",
           data.id,
-          await media(data.kind, data.arg, data.fresh),
+          await media(data.kind, data.arg, data.fresh, data.screens),
         );
       } catch (e) {
         sky.send("result", data.id, null, e.message);

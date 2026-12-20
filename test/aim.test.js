@@ -2,7 +2,12 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { validate } = require("../app/commands");
 const { Guard } = require("../app/controls/guard");
-const { controlMap, aim, findLabel } = require("../app/controls/map");
+const {
+  controlMap,
+  aim,
+  findLabel,
+  nameScore,
+} = require("../app/controls/map");
 const { Access } = require("../app/controls/platform");
 
 // YouTube's header as Windows UI Automation reported it on a 1920 x 1200
@@ -220,4 +225,103 @@ test("a failed accessibility check falls back to the picture at the click", asyn
     }),
     (e) => e.changed === true,
   );
+});
+
+test("controlMap converts physical UIA rects via bounds.toDip while keeping raw target", () => {
+  const mixedBounds = {
+    x: 0,
+    y: 0,
+    width: 3456,
+    height: 1080,
+    toDip: ({ x, y, width, height }) => ({
+      x: Math.max(0, x / 1.25),
+      y: Math.max(0, y / 1.25),
+      width: Math.min(3456, (x + width) / 1.25) - Math.max(0, x / 1.25),
+      height: Math.min(1080, (y + height) / 1.25) - Math.max(0, y / 1.25),
+    }),
+  };
+  const raw = control(7, "button", "Close (Ctrl+F4)", 3750, 0, 100, 50);
+  const mapped = controlMap({ window: "w2", controls: [raw] }, mixedBounds);
+  assert.equal(mapped.length, 1);
+  assert.deepEqual(mapped[0].target.control, raw);
+  assert.equal(Math.round(mapped[0].left), Math.round((3000 * 1000) / 3456));
+  assert.equal(nameScore("Close (Ctrl+F4)", "Close button"), 2);
+  assert.equal(nameScore("Create", "Create something"), 2);
+});
+
+test("aim caps reach on wide multi-monitor bounds", () => {
+  const wide = { x: 0, y: 0, width: 3456, height: 1080 };
+  const btn = control(8, "button", "Close", 1000, 100, 50, 40);
+  const mapped = controlMap({ window: "w3", controls: [btn] }, wide);
+  // 300px away exceeds the 240px nearby cap, while exact-name far match allows <= 480px.
+  assert.equal(
+    aim(
+      mapped,
+      {
+        action: "click",
+        x: (1600 * 1000) / wide.width,
+        y: (120 * 1000) / wide.height,
+        target: "Close",
+      },
+      wide,
+    ),
+    null,
+  );
+  assert.equal(
+    aim(
+      mapped,
+      {
+        action: "click",
+        x: (1300 * 1000) / wide.width,
+        y: (120 * 1000) / wide.height,
+        target: "Close",
+      },
+      wide,
+    ).item.target.control.id,
+    btn.id,
+  );
+});
+
+test("Guard.aim falls back to nearby lookup for unfocused or second-monitor controls", async () => {
+  const wide = {
+    x: 0,
+    y: 0,
+    width: 3456,
+    height: 1080,
+    toPhysical: (p) => p,
+    toDip: (r) => r,
+  };
+  const second = control(9, "button", "Save", 2500, 300, 100, 40);
+  const calls = [];
+  const guard = new Guard({
+    bounds: () => wide,
+    access: new Access(
+      {
+        snapshot: () => ({ window: "w1", controls: [] }),
+        nearby: (opts) => {
+          calls.push(opts);
+          return { window: "w2", controls: [second] };
+        },
+        press: () => false,
+        matches: () => true,
+      },
+      120,
+    ),
+    read: async () => "frame",
+    patchMatches: () => true,
+    approve: async () => true,
+    showLabel: () => {},
+    delay: async () => {},
+  });
+  await guard.observe("frame");
+  const aimed = await guard.aim({
+    action: "click",
+    x: (2520 * 1000) / wide.width,
+    y: (310 * 1000) / wide.height,
+    target: "Save",
+  });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].point, { x: 2520, y: 310 });
+  assert.equal(Math.round((aimed.x * wide.width) / 1000), 2550);
+  assert.equal(Math.round((aimed.y * wide.height) / 1000), 320);
 });

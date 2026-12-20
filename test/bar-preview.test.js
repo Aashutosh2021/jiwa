@@ -45,7 +45,15 @@ function loadBar(options = {}) {
         return this.children.find((c) => c?.id?.startsWith?.(".prog"))
           ?.children[0];
       },
-      getContext: () => ({ measureText: (t) => ({ width: t.length * 7 }) }),
+      getContext: () => ({
+        measureText: (t) => ({ width: t.length * 7 }),
+        fillRect() {},
+        drawImage(...args) {
+          options.draws?.push(args);
+        },
+      }),
+      toDataURL: (type) => `data:${type || "image/png"};base64,ok`,
+      play: async () => {},
       focus() {},
     };
   }
@@ -82,7 +90,7 @@ function loadBar(options = {}) {
     navigator: {
       mediaDevices: {
         getUserMedia: options.getUserMedia || (async () => stream),
-        getDisplayMedia: async () => stream,
+        getDisplayMedia: options.getDisplayMedia || (async () => stream),
       },
     },
     AudioContext: class {
@@ -426,4 +434,45 @@ test("a second press while voice connects opens no extra microphone", async () =
   assert.deepEqual(sent, []);
   await ui("reset");
   assert.equal(stopped, 1);
+});
+
+test("multi-display media stitches displays at relative offsets and resets opening on failure", async () => {
+  const draws = [];
+  const stopped = [];
+  let attempt = 0;
+  const makeStream = (id) => ({
+    getAudioTracks: () => [],
+    getVideoTracks: () => [{ onended: null, stop: () => stopped.push(id) }],
+    getTracks: () => [{ stop: () => stopped.push(id) }],
+  });
+  const { ui, sent } = loadBar({
+    draws,
+    getDisplayMedia: async () => {
+      attempt++;
+      if (attempt === 1) throw Error("Invalid capture constraints");
+      return makeStream(attempt);
+    },
+  });
+  const screens = {
+    bounds: { x: 0, y: 0, width: 3456, height: 1080 },
+    displays: [
+      { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { id: 2, bounds: { x: 1920, y: 0, width: 1536, height: 864 } },
+    ],
+  };
+  await ui("media", { id: 1, kind: "frame", screens });
+  assert.equal(sent.at(-1)[0], "result");
+  assert.equal(sent.at(-1)[2], null);
+  assert.equal(sent.at(-1)[3], "Invalid capture constraints");
+
+  await ui("media", { id: 2, kind: "frame", screens });
+  assert.equal(sent.at(-1)[1], 2);
+  assert.match(sent.at(-1)[2], /^data:image\/jpeg;base64,/);
+  assert.equal(draws.length, 2);
+  const scale = 2880 / 3456;
+  assert.equal(draws[0][1], 0);
+  assert.equal(Math.round(draws[1][1]), Math.round(1920 * scale));
+
+  await ui("release");
+  assert.deepEqual(stopped, [2, 3]);
 });

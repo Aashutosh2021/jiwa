@@ -295,7 +295,33 @@ class Guard {
       return step;
     }
     signal.throwIfAborted();
-    const found = aim(items, step, bounds);
+    let found = aim(items, step, bounds);
+    const dist = found
+      ? Math.hypot(
+          ((found.x - step.x) * bounds.width) / 1000,
+          ((found.y - step.y) * bounds.height) / 1000,
+        )
+      : Infinity;
+    if (bounds.toPhysical && (!found || !found.named || dist > 120)) {
+      const dip = {
+        x: bounds.x + Math.round((step.x * bounds.width) / 1000),
+        y: bounds.y + Math.round((step.y * bounds.height) / 1000),
+      };
+      const nearSnap = await this.access.run("nearby", {
+        point: bounds.toPhysical(dip),
+        radius: 260,
+      });
+      signal.throwIfAborted();
+      if (nearSnap) {
+        const nearItems = controlMap(nearSnap, bounds);
+        const nearFound = aim(nearItems, step, bounds);
+        if (nearFound && (!found || nearFound.named || !found.named)) {
+          found = nearFound;
+          items = nearItems;
+          observation.map = Promise.resolve(nearItems);
+        }
+      }
+    }
     if (
       this.reviewMode() === "never" &&
       step.target &&

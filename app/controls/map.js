@@ -37,9 +37,13 @@ function controlMap(snapshot, bounds) {
     )
       continue;
     const name = cleanName(control.name);
-    const { x, y, width, height } = control;
+    const { x: rx, y: ry, width: rw, height: rh } = control;
+    if (!name || ![rx, ry, rw, rh].every(Number.isFinite) || rw < 3 || rh < 3)
+      continue;
+    const { x, y, width, height } = bounds.toDip
+      ? bounds.toDip(control)
+      : control;
     if (
-      !name ||
       ![x, y, width, height].every(Number.isFinite) ||
       width < 3 ||
       height < 3 ||
@@ -153,6 +157,14 @@ function nameScore(name, target) {
   if (!a || !b) return 0;
   if (a === b) return 3;
   if (within(a, b) || within(b, a)) return 2;
+  const stripParens = (s) =>
+    typeof s === "string" ? s.replace(/\s*\([^)]*\)/g, "") : "";
+  const sa = words(stripParens(name));
+  const sb = words(stripParens(target)).replace(
+    /\s*\b(?:button|tab|icon|link|menuitem|menu item|field|box|input|checkbox|switch)$/i,
+    "",
+  );
+  if (sa && sb && (sa === sb || within(sa, sb) || within(sb, sa))) return 2;
   return 0;
 }
 function aim(items, step, bounds) {
@@ -174,7 +186,7 @@ function aim(items, step, bounds) {
     x: c.left + c.w / 2,
     y: c.top + c.h / 2,
   });
-  const reach = 0.1 * Math.max(bounds.width, bounds.height);
+  const reach = Math.min(240, 0.1 * Math.max(bounds.width, bounds.height));
   if (target) {
     let best = 0,
       found = [];

@@ -192,12 +192,18 @@ const {
 } = require("./controls/review");
 const { paste } = require("./paste");
 const { portalDisplay, portalSource } = require("./gnome");
+const {
+  desktopBounds: allDesktopBounds,
+  clampToDisplays,
+  sourceForDisplay,
+} = require("./display-source");
 const { Login, LOGIN_FLAG } = require("./login");
 const {
   pointerMode,
   movedDuringAction,
   watchSettling,
   alignWindowsPointer,
+  windowsPointerAtTarget,
   waitForWindow,
   typeWindowsText,
   displayMoved,
@@ -288,6 +294,7 @@ let bar,
   hotkey,
   onDevice,
   live,
+  captureQueue = [],
   voice = false,
   awaitingMic = false,
   // When the microphone was muted, or 0. Muted, nothing said leaves Jiwa.
@@ -488,6 +495,37 @@ function problem(message) {
   );
 }
 const primary = () => screen.getPrimaryDisplay();
+const allDisplays = () =>
+  typeof screen.getAllDisplays === "function"
+    ? screen.getAllDisplays()
+    : typeof screen.getPrimaryDisplay === "function"
+      ? [primary()]
+      : [];
+const desktopBounds = () => allDesktopBounds(allDisplays()) || primary().bounds;
+const captureLayout = () =>
+  compositor
+    ? null
+    : {
+        bounds: desktopBounds(),
+        displays: allDisplays().map((d) => ({ id: d.id, bounds: d.bounds })),
+      };
+function multiScreenNote() {
+  if (compositor) return "";
+  const displays = allDisplays();
+  if (displays.length < 2) return "";
+  const union = desktopBounds();
+  const primaryId = primary().id;
+  const parts = displays.map((d, i) => {
+    const b = d.bounds;
+    const x1 = Math.round(((b.x - union.x) * 1000) / union.width);
+    const x2 = Math.round(((b.x + b.width - union.x) * 1000) / union.width);
+    const y1 = Math.round(((b.y - union.y) * 1000) / union.height);
+    const y2 = Math.round(((b.y + b.height - union.y) * 1000) / union.height);
+    const role = d.id === primaryId ? "primary" : "secondary";
+    return `Display ${i + 1} (${role}): x=${x1}-${x2}, y=${y1}-${y2}`;
+  });
+  return `Multi-screen mode is active: the image stitches all ${displays.length} monitors together in one 0-1000 coordinate frame. Black areas are empty space outside any monitor. ${parts.join("; ")}.`;
+}
 // On GNOME the person picks which display to share.
 const shared = () => {
   if (!driver.gnome) return primary();
@@ -504,12 +542,41 @@ const guard = new Guard({
       (mac && !systemPreferences.isTrustedAccessibilityClient(false))
     )
       return null;
-    const display = primary();
-    if (mac) return display.bounds;
-    if (linux && display.scaleFactor !== 1) return null;
-    return linux
-      ? display.bounds
-      : screen.dipToScreenRect(null, display.bounds);
+    const bounds = desktopBounds();
+    if (mac) return bounds;
+    if (linux && primary().scaleFactor !== 1) return null;
+    if (linux) return bounds;
+    if (typeof screen.screenToDipPoint !== "function")
+      return screen.dipToScreenRect(null, bounds);
+    return {
+      ...bounds,
+      toPhysical: (p) => screen.dipToScreenPoint(p),
+      toDip({ x, y, width, height }) {
+        const tl = screen.screenToDipPoint({
+          x: Math.round(x),
+          y: Math.round(y),
+        });
+        const br = screen.screenToDipPoint({
+          x: Math.round(x + width),
+          y: Math.round(y + height),
+        });
+        const cx = (tl.x + br.x) / 2;
+        const cy = (tl.y + br.y) / 2;
+        if (
+          cx >= bounds.x &&
+          cx <= bounds.x + bounds.width &&
+          cy >= bounds.y &&
+          cy <= bounds.y + bounds.height
+        ) {
+          const left = Math.max(bounds.x, tl.x);
+          const top = Math.max(bounds.y, tl.y);
+          const right = Math.min(bounds.x + bounds.width, br.x);
+          const bottom = Math.min(bounds.y + bounds.height, br.y);
+          return { x: left, y: top, width: right - left, height: bottom - top };
+        }
+        return { x: tl.x, y: tl.y, width: br.x - tl.x, height: br.y - tl.y };
+      },
+    };
   },
   showLabel: mark,
   read: () => media("frame"),
@@ -609,7 +676,7 @@ function listenForAnswer({ words, answer: reply, level }) {
 }
 const numbers = new Numbers({
   guard,
-  size: () => primary().bounds,
+  size: () => desktopBounds(),
   show: (points) => mark({ action: "numbers", points }),
   hide: clearOverlay,
   click: (step) => act([step]),
@@ -1086,7 +1153,10 @@ handle("testAccess", async () => {
   const frame = await media("frame");
   const image = nativeImage.createFromDataURL(frame);
   if (image.isEmpty()) throw Error("Opensky couldn’t see the screen.");
-  if (!busy && !voice) ui("release");
+  if (!busy && !voice) {
+    captureQueue = [];
+    ui("release");
+  }
   const state = permissionState();
   if (config.voice !== false && !hearsDirectly() && !linux)
     await ready("whisper");
@@ -1272,6 +1342,7 @@ function stop(message = "") {
   cancel();
   live?.close();
   live = null;
+  captureQueue = [];
   // Ends GNOME's screen sharing. Only a new command or voice session opens it.
   driver.close?.();
   // Release the OCR pool with the session; a new one is built on demand.
@@ -1335,6 +1406,7 @@ function finish(message, kind = "done") {
   ui("busy", false);
   if (!voice) {
     if (!numbers.active && !chainTimer) globalShortcut.unregister("Escape");
+    captureQueue = [];
     ui("release");
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
@@ -1408,7 +1480,7 @@ const pointerAreas = new Map();
 function pointerArea() {
   if (compositor) return null;
   const p = screen.getCursorScreenPoint(),
-    b = primary().bounds;
+    b = desktopBounds();
   // An arrow pointer extends right and down from its tip. Allow large sizes.
   return {
     left: ((p.x - 8 - b.x) * 1000) / b.width,
@@ -1466,15 +1538,24 @@ async function grab(kind, arg) {
     requests.set(id, (value, error) => {
       clearTimeout(timer);
       requests.delete(id);
-      if (error) reject(Error(error));
-      else resolve(value);
+      if (error) {
+        captureQueue = [];
+        reject(Error(error));
+      } else resolve(value);
     });
-    ui("media", { id, kind, arg, fresh: driver.gnome && kind === "record" });
+    ui("media", {
+      id,
+      kind,
+      arg,
+      fresh: driver.gnome && kind === "record",
+      screens: captureLayout(),
+    });
   });
 }
 function mark(s) {
   if (!overlay || overlay.isDestroyed()) return;
-  if (!overlay.isVisible()) overlay.setBounds(shared().bounds);
+  if (!overlay.isVisible())
+    overlay.setBounds(driver.gnome ? shared().bounds : desktopBounds());
   overlay.showInactive();
   overlay.webContents.send("mark", s);
   clearTimeout(clearMarks);
@@ -1827,10 +1908,14 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
   if (!localOnly) shortcuts.reset();
   const token = epoch;
   const { signal } = guard;
-  const bounds = compositor ? await driver.monitor() : primary().bounds;
+  const bounds = compositor ? await driver.monitor() : desktopBounds();
   const mode = pointerMode(config.pointerMode);
   let last = await cursor(),
     result = "";
+  const atLast = (point) =>
+    process.platform === "win32"
+      ? windowsPointerAtTarget(last, point, screen)
+      : point.x === last.x && point.y === last.y;
   const check = async (reviewed = false) => {
     if (token !== epoch) throw Error("Cancelled");
     const current = await cursor();
@@ -1876,8 +1961,7 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
         signal.aborted ||
         driver.pressing?.() ||
         driver.typing() ||
-        point.x !== last.x ||
-        point.y !== last.y
+        !atLast(point)
       )
         return;
       if (wheelTarget && wheelMoved(wheelPoint(point))) return;
@@ -2527,7 +2611,7 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
       if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
         throw Error("Allow Accessibility in Settings to control apps.");
       if (s.x != null && (a === "move" || pointerInput)) {
-        const p = {
+        let p = {
           x:
             bounds.x +
             Math.min(bounds.width - 1, Math.round((s.x * bounds.width) / 1000)),
@@ -2538,6 +2622,8 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
               Math.round((s.y * bounds.height) / 1000),
             ),
         };
+        const displays = compositor ? [] : allDisplays();
+        if (displays.length) p = clampToDisplays(displays, p);
         const start = last;
         const windows = process.platform === "win32";
         const smart =
@@ -2554,10 +2640,12 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
             const path = humanPath(start, p, {
               slow: !!config.slow,
               bounds,
-            }).map((point) => ({
-              x: point.x - bounds.x,
-              y: point.y - bounds.y,
-            }));
+            }).map((point) => {
+              const clamped = displays.length
+                ? clampToDisplays(displays, point)
+                : point;
+              return { x: clamped.x - bounds.x, y: clamped.y - bounds.y };
+            });
             const duration = config.slow
               ? 440
               : Math.round(
@@ -2600,7 +2688,17 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
             const wait = started + point.t - performance.now();
             if (wait > 0) await delay(wait);
             await check();
-            last = { x: point.x, y: point.y };
+            const clamped = displays.length
+              ? clampToDisplays(displays, point)
+              : point;
+            last = { x: clamped.x, y: clamped.y };
+            await driver.move(
+              mac || compositor ? last : screen.dipToScreenPoint(last),
+            );
+          }
+          if (last.x !== p.x || last.y !== p.y) {
+            await check();
+            last = p;
             await driver.move(
               mac || compositor ? last : screen.dipToScreenPoint(last),
             );
@@ -2655,12 +2753,7 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
           await delay(35);
           observed = await check();
         }
-        if (
-          home &&
-          (driver.pressing?.() ||
-            observed.x !== last.x ||
-            observed.y !== last.y)
-        )
+        if (home && (driver.pressing?.() || !atLast(observed)))
           throw Error("Paused · You took control");
         if (process.platform === "win32")
           alignWindowsPointer(last, observed, screen, driver.move, mode);
@@ -2673,7 +2766,7 @@ async function execute(steps, localOnly, resolveStep, expectedWindow) {
               : undefined;
           await guard.recheck(before, s, clickPoint);
           const current = await check();
-          if (home && (current.x !== last.x || current.y !== last.y))
+          if (home && !atLast(current))
             throw Error("Paused · You took control");
           if (process.platform === "win32")
             alignWindowsPointer(last, current, screen, driver.move, mode);
@@ -3031,6 +3124,7 @@ function connect(voiceSession = false) {
         Client === Gemini &&
         "For a new browser tab, minimizing all windows, arranging apps or websites, swapping sides or undoing a layout, call desktop once with a wait step. Jiwa handles these requests from the user's transcript. For multi-step work check one result before acting on the next. Do not announce success before the desktop result. If the result is uncertain, say so and never repeat an uncertain click.",
       reviewMode() === "never" && handsFree,
+      multiScreenNote(),
       config.preferences,
     ]
       .filter(Boolean)
@@ -3376,7 +3470,11 @@ async function startListening(requested, automatic) {
   ui("busy", false);
   presence?.setToolTip(listeningTip());
   watchEscape();
-  return { capture: !compositor, rate: client.rate || 24000 };
+  return {
+    capture: !compositor,
+    rate: client.rate || 24000,
+    screens: captureLayout(),
+  };
 }
 // Prepare the local CLI during typing. No microphone, frames or prompt are sent.
 ipcMain.on("warm", (event) => {
@@ -3871,6 +3969,7 @@ function cleanup() {
   closeVision();
   live?.close();
   live = null;
+  captureQueue = [];
   auth?.close();
   auth = null;
   whisper?.close();
@@ -3960,25 +4059,32 @@ else
         const token = epoch;
         const selected = driver.gnome && driver.portal.bounds;
         if (driver.gnome && !selected) return callback({});
+        let response = {};
         try {
           const sources = await desktopCapturer.getSources({
             types: ["screen"],
             thumbnailSize: { width: 0, height: 0 },
           });
-          if (token !== epoch) return callback({});
-          if (driver.gnome) {
-            const source =
-              selected === driver.portal.bounds &&
-              portalSource(sources, screen.getAllDisplays(), selected);
-            return callback(source ? { video: source } : {});
+          if (token === epoch) {
+            const displays = screen.getAllDisplays();
+            if (driver.gnome) {
+              const source =
+                selected === driver.portal.bounds &&
+                portalSource(sources, displays, selected);
+              if (source) response = { video: source };
+            } else {
+              if (!captureQueue.length)
+                captureQueue = displays.map((d) => d.id);
+              const nextId = captureQueue.shift();
+              const target = displays.find((d) => d.id === nextId) || primary();
+              const video = sourceForDisplay(sources, displays, target);
+              if (video) response = { video };
+            }
           }
-          const video =
-            sources.find((s) => s.display_id === String(primary().id)) ||
-            (sources.length === 1 ? sources[0] : null);
-          callback(video ? { video } : {});
         } catch {
-          callback({});
+          captureQueue = [];
         }
+        callback(response);
       },
     );
     // GNOME forgets skipTaskbar when a window hides, then announces that it
@@ -3987,7 +4093,7 @@ else
     overlay = windowFor("overlay", {
       focusable: false,
       ...type,
-      ...primary().bounds,
+      ...(driver.gnome ? primary().bounds : desktopBounds()),
     });
     overlay.setIgnoreMouseEvents(true);
     bar = windowFor("bar", {
@@ -4156,6 +4262,7 @@ else
     });
     function displayChanged(_event, _display, changedMetrics) {
       if (bar.isDestroyed()) return;
+      captureQueue = [];
       if (
         displayMoved(changedMetrics) &&
         (busy || reviewing() || numbers.active || numberedEpoch === epoch)
@@ -4165,7 +4272,7 @@ else
     }
     screen.on("display-metrics-changed", displayChanged);
     screen.on("display-removed", displayChanged);
-    if (waylandOnly) screen.on("display-added", displayChanged);
+    screen.on("display-added", displayChanged);
     // A login launch waits in the tray; the shortcut and tray menu still work.
     bar.once("ready-to-show", () => {
       barReady = true;

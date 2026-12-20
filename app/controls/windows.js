@@ -61,7 +61,7 @@ public sealed class ActiveWindow {
   public List<ControlInfo> controls = new List<ControlInfo>();
   readonly IntPtr handle;
   readonly int owner, self;
-  readonly AutomationElement root;
+  AutomationElement root;
   readonly CacheRequest cache = new CacheRequest();
   readonly TreeWalker walker = TreeWalker.ControlViewWalker;
   readonly Stopwatch timer = Stopwatch.StartNew();
@@ -77,19 +77,12 @@ public sealed class ActiveWindow {
     }
   }
 
-  public ActiveWindow(int self) {
-    this.self = self;
-    // PER_MONITOR_AWARE_V2 keeps the native hit test in UIA physical pixels.
-    if (SetThreadDpiAwarenessContext(new IntPtr(-4)) == IntPtr.Zero)
-      throw new InvalidOperationException();
-    handle = GetForegroundWindow();
-    GetWindowThreadProcessId(handle, out owner);
-    if (self <= 0 || owner == self || owner <= 0 || !Active()) throw new InvalidOperationException();
-    root = AutomationElement.FromHandle(handle);
+  void Init(IntPtr hwnd, int pid) {
+    root = AutomationElement.FromHandle(hwnd);
     if (root.Current.ProcessId == self || root.Current.IsPassword || root.Current.IsOffscreen)
       throw new InvalidOperationException();
-    using (var app = Process.GetProcessById(owner))
-      window = Identity(root, owner + ":" + app.StartTime.Ticks + ":" + handle);
+    using (var app = Process.GetProcessById(pid))
+      window = Identity(root, pid + ":" + app.StartTime.Ticks + ":" + hwnd);
     cache.Add(AutomationElement.ControlTypeProperty);
     cache.Add(AutomationElement.ProcessIdProperty);
     cache.Add(AutomationElement.IsPasswordProperty);
@@ -98,11 +91,47 @@ public sealed class ActiveWindow {
     cache.Add(AutomationElement.BoundingRectangleProperty);
   }
 
-  public bool Active() {
+  public ActiveWindow(int self) {
+    this.self = self;
+    // PER_MONITOR_AWARE_V2 keeps the native hit test in UIA physical pixels.
+    if (SetThreadDpiAwarenessContext(new IntPtr(-4)) == IntPtr.Zero)
+      throw new InvalidOperationException();
+    handle = GetForegroundWindow();
+    GetWindowThreadProcessId(handle, out owner);
+    if (self <= 0 || owner == self || owner <= 0 || !Active()) throw new InvalidOperationException();
+    Init(handle, owner);
+  }
+
+  ActiveWindow(int self, IntPtr hwnd, int pid) {
+    this.self = self;
+    handle = hwnd;
+    owner = pid;
+    Init(hwnd, pid);
+  }
+
+  public static ActiveWindow FromPoint(int self, int px, int py) {
+    if (SetThreadDpiAwarenessContext(new IntPtr(-4)) == IntPtr.Zero)
+      throw new InvalidOperationException();
+    var hwnd = WindowFromPoint(new Pixel { x = px, y = py });
+    if (hwnd == IntPtr.Zero) throw new InvalidOperationException();
+    var rootHwnd = GetAncestor(hwnd, 2 /* GA_ROOT */);
     int pid;
-    return handle != IntPtr.Zero && GetForegroundWindow() == handle &&
+    if (rootHwnd == IntPtr.Zero || GetWindowThreadProcessId(rootHwnd, out pid) == 0 ||
+        self <= 0 || pid <= 0 || pid == self ||
+        !IsWindowVisible(rootHwnd) || !IsWindowEnabled(rootHwnd) || IsIconic(rootHwnd))
+      throw new InvalidOperationException();
+    return new ActiveWindow(self, rootHwnd, pid);
+  }
+
+  public bool Visible() {
+    int pid;
+    return handle != IntPtr.Zero &&
       GetWindowThreadProcessId(handle, out pid) != 0 && pid == owner &&
       IsWindowVisible(handle) && IsWindowEnabled(handle) && !IsIconic(handle);
+  }
+
+  public bool Active() {
+    return GetForegroundWindow() == handle && Visible();
   }
 
   bool Allowed(AutomationElement element) {
@@ -222,6 +251,53 @@ public sealed class ActiveWindow {
   }
 
   public void Walk() { Visit(root, 0); }
+
+  public void WalkNearby(int px, int py, int radius) {
+    var searchArea = new Rect(px - radius, py - radius, radius * 2, radius * 2);
+    var seen = new HashSet<string>();
+    var stack = new Stack<AutomationElement>();
+    stack.Push(root.GetUpdatedCache(cache));
+    int budget = 1500;
+    while (stack.Count > 0 && budget-- > 0 && timer.ElapsedMilliseconds < 500 && controls.Count < 48) {
+      var cur = stack.Pop();
+      for (var c = walker.GetFirstChild(cur, cache);
+           c != null && budget-- > 0 && controls.Count < 48;
+           c = walker.GetNextSibling(c, cache)) {
+        var info = c.Cached;
+        var box = info.BoundingRectangle;
+        if (box.IsEmpty || !box.IntersectsWith(searchArea) || !Allowed(c)) continue;
+        string role = Role(info.ControlType);
+        if (role != null && box.Width >= 1 && box.Height >= 1) {
+          try {
+            if (role == "button" && (bool)c.GetCurrentPropertyValue(AutomationElement.IsTogglePatternAvailableProperty))
+              role = "switch";
+            // Never cache Name across the tree or inspect text/value patterns.
+            string name = c.Current.Name;
+            if (!String.IsNullOrWhiteSpace(name) && name.Length <= 96) {
+              string id = Identity(c, info.ProcessId.ToString());
+              if (seen.Add(id)) {
+                bool? state = null;
+                if (role == "switch" || role == "checkbox") {
+                  object toggle = c.GetCurrentPropertyValue(TogglePattern.ToggleStateProperty, true);
+                  if (toggle is ToggleState && (ToggleState)toggle != ToggleState.Indeterminate)
+                    state = (ToggleState)toggle == ToggleState.On;
+                } else if (role == "tab" || role == "radio") {
+                  object selected = c.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true);
+                  if (selected is bool) state = (bool)selected;
+                }
+                controls.Add(new ControlInfo {
+                  selected = state,
+                  id = id, role = role, name = name,
+                  x = box.X, y = box.Y, width = box.Width, height = box.Height
+                });
+              }
+            }
+          } catch {}
+        }
+        if (!Field(info.ControlType)) stack.Push(c);
+      }
+    }
+  }
 
   // Only the browser's own tab strip is eligible. Never descend into a
   // document, where a page could expose an identical-looking tab control.
@@ -365,20 +441,33 @@ public sealed class ActiveWindow {
 $line = [Console]::ReadLine()
 if ($null -eq $line) { exit 0 }
 $request = ConvertFrom-Json -InputObject $line
-$view = [ActiveWindow]::new($request.self)
 if ($request.tabs -or $request.lookup) {
   while ($null -ne $request) {
     try {
       if ($request.lookup) {
-        if ($request.window) {
+        if ($request.nearby) {
+          $view = [ActiveWindow]::FromPoint([int]$request.self, [int]$request.x, [int]$request.y)
+          $view.WalkNearby([int]$request.x, [int]$request.y, [int]$request.radius)
+          if (!$view.Visible()) { throw 'changed' }
+        } elseif ($request.window) {
+          $view = $null
+          $fromPoint = $false
+          try { $view = [ActiveWindow]::new([int]$request.self) } catch {}
+          if ($null -eq $view -or $request.window -cne $view.window) {
+            $view = [ActiveWindow]::FromPoint([int]$request.self, [int]$request.x, [int]$request.y)
+            $fromPoint = $true
+          }
           if ($request.window -cne $view.window) { throw 'changed' }
-          $view.Probe($request.x, $request.y)
+          $view.Probe([int]$request.x, [int]$request.y)
+          if ($fromPoint) { if (!$view.Visible()) { throw 'changed' } } elseif (!$view.Active()) { throw 'changed' }
         } else {
+          $view = [ActiveWindow]::new([int]$request.self)
           $view.Walk()
+          if (!$view.Active()) { throw 'changed' }
         }
-        if (!$view.Active()) { throw 'changed' }
         $writer.WriteLine((ConvertTo-Json -InputObject $view -Depth 4 -Compress))
       } else {
+        $view = [ActiveWindow]::new([int]$request.self)
         $newTab = $null
         if ($request.probe -eq "new-tab") { $newTab = $view.NewTab() }
         $tabs = $view.Tabs($request.probe, $request.header)
@@ -389,9 +478,30 @@ if ($request.tabs -or $request.lookup) {
     $line = [Console]::ReadLine()
     if ($null -eq $line) { exit 0 }
     $request = ConvertFrom-Json -InputObject $line
-    $view = [ActiveWindow]::new($request.self)
   }
 }
+if ($request.nearby) {
+  $view = [ActiveWindow]::FromPoint([int]$request.self, [int]$request.x, [int]$request.y)
+  $view.WalkNearby([int]$request.x, [int]$request.y, [int]$request.radius)
+  if (!$view.Visible()) { exit 1 }
+  $writer.WriteLine((ConvertTo-Json -InputObject $view -Depth 4 -Compress))
+  exit 0
+}
+if ($request.window -and !$request.press) {
+  $view = $null
+  $fromPoint = $false
+  try { $view = [ActiveWindow]::new([int]$request.self) } catch {}
+  if ($null -eq $view -or $request.window -cne $view.window) {
+    $view = [ActiveWindow]::FromPoint([int]$request.self, [int]$request.x, [int]$request.y)
+    $fromPoint = $true
+  }
+  if ($request.window -cne $view.window) { exit 1 }
+  $view.Probe([int]$request.x, [int]$request.y)
+  if ($fromPoint) { if (!$view.Visible()) { exit 1 } } elseif (!$view.Active()) { exit 1 }
+  $writer.WriteLine((ConvertTo-Json -InputObject $view -Depth 4 -Compress))
+  exit 0
+}
+$view = [ActiveWindow]::new($request.self)
 if ($request.window) {
   if ($request.window -cne $view.window) { exit 1 }
   $view.Probe($request.x, $request.y)
@@ -498,12 +608,21 @@ function createAdapter(start = process.platform === "win32" && spawn, reader) {
   function run(method, options) {
     const { window, control, signal, check, point } = options ?? {};
     const reading = method === "snapshot",
+      nearby = method === "nearby",
       press = method === "press";
-    const failure = reading ? null : false;
+    const failure = reading || nearby ? null : false;
     if (!start || signal?.aborted) return Promise.resolve(failure);
     const request = { self: process.pid };
     let expected;
-    if (!reading) {
+    if (nearby) {
+      const { point, radius = 260 } = options ?? {};
+      if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y))
+        return Promise.resolve(null);
+      request.nearby = true;
+      request.x = Math.round(point.x);
+      request.y = Math.round(point.y);
+      request.radius = Math.max(40, Math.min(600, Math.round(radius)));
+    } else if (!reading) {
       expected = item(control);
       if (!token(window) || !expected || (press && expected.role !== "button"))
         return Promise.resolve(false);
@@ -520,11 +639,15 @@ function createAdapter(start = process.platform === "win32" && spawn, reader) {
     }
     if (reader && !press) {
       return reader
-        .query({ ...request, lookup: true }, signal, reading ? 4000 : 2400)
+        .query(
+          { ...request, lookup: true },
+          signal,
+          reading ? 4000 : nearby ? 3000 : 2400,
+        )
         .then((reply) =>
           signal?.aborted
             ? failure
-            : reading
+            : reading || nearby
               ? snapshotData(reply)
               : sameTarget(reply, window, expected),
         );
@@ -573,7 +696,7 @@ function createAdapter(start = process.platform === "win32" && spawn, reader) {
           try {
             const reply = JSON.parse(buffer);
             buffer = "";
-            if (reading) return (result = snapshotData(reply));
+            if (reading || nearby) return (result = snapshotData(reply));
             if (confirmed) return (result = reply === true);
             if (signal?.aborted || !sameTarget(reply, window, expected))
               return cancel();
@@ -603,6 +726,7 @@ function createAdapter(start = process.platform === "win32" && spawn, reader) {
   }
   return {
     snapshot: (options) => run("snapshot", options),
+    nearby: (options) => run("nearby", options),
     matches: (options) => run("matches", options),
     press: (options) => run("press", options),
   };
